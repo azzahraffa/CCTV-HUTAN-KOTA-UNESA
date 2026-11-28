@@ -4,6 +4,7 @@ import cv2
 import numpy as np
 from collections import deque
 from datetime import datetime
+import os
 import requests
 import threading
 import time
@@ -14,7 +15,9 @@ app = Flask(__name__)
 # KONFIGURASI SUMBER VIDEO (NON-VPN)
 # ==================================
 
-CAMERA_SOURCE = None
+CAMERA_SOURCE = os.environ.get("CAMERA_SOURCE") or None
+if isinstance(CAMERA_SOURCE, str) and CAMERA_SOURCE.isdigit():
+    CAMERA_SOURCE = int(CAMERA_SOURCE)
 
 FRAME_WIDTH = 640
 FRAME_HEIGHT = 360
@@ -27,7 +30,8 @@ DEBUG_ACTIVITY = True
 # KONFIGURASI GOOGLE SPREADSHEET
 # ==================================
 
-SHEET_WEBHOOK_URL = (
+SHEET_WEBHOOK_URL = os.environ.get(
+    "SHEET_WEBHOOK_URL",
     "https://script.google.com/macros/s/"
     "AKfycbyM-UMwk_4bg1o_nxaeEecMhTW-gY1jZV5cmYUz_G1PHcJ4atqBpft9lwklL30AuTzY/exec"
 )
@@ -440,6 +444,27 @@ def log_to_spreadsheet(activity_label, score_val, people_summary, location_name)
 # PROSES VIDEO
 # ==================================
 
+def make_status_frame(message):
+    """Membuat frame JPEG placeholder saat kamera belum terhubung agar stream MJPEG tidak timeout."""
+    canvas = np.full((FRAME_HEIGHT, FRAME_WIDTH, 3), (24, 26, 22), dtype=np.uint8)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale = 0.65
+    thickness = 2
+    (text_w, text_h), _ = cv2.getTextSize(message, font, scale, thickness)
+    x = max((FRAME_WIDTH - text_w) // 2, 16)
+    y = (FRAME_HEIGHT + text_h) // 2
+    cv2.putText(canvas, message, (x, y), font, scale, (229, 225, 212), thickness, cv2.LINE_AA)
+    ok, buf = cv2.imencode(".jpg", canvas, [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY])
+    if not ok:
+        return None
+    return (
+        b"--frame\r\n"
+        b"Content-Type: image/jpeg\r\n\r\n"
+        + buf.tobytes() +
+        b"\r\n"
+    )
+
+
 def generate_frames():
 
     global current_activity, current_score, current_people, current_location
@@ -447,11 +472,18 @@ def generate_frames():
     global person_label_buffers, person_stable_states, person_movements
 
     last_seen_id = -1
+    last_placeholder_sent = 0.0
 
     while True:
 
         if camera is None:
-            time.sleep(0.05)
+            now_ts = time.time()
+            if now_ts - last_placeholder_sent >= 1.0:
+                chunk = make_status_frame("Menunggu sumber kamera...")
+                if chunk is not None:
+                    last_placeholder_sent = now_ts
+                    yield chunk
+            time.sleep(0.1)
             continue
 
         success, frame, last_seen_id = camera.get_latest_frame(last_seen_id)
@@ -461,7 +493,13 @@ def generate_frames():
                 current_activity = "Menunggu koneksi kamera..."
                 current_score = 0
                 current_people = []
-            time.sleep(0.02)
+                now_ts = time.time()
+                if now_ts - last_placeholder_sent >= 1.0:
+                    chunk = make_status_frame("Menghubungkan ke kamera...")
+                    if chunk is not None:
+                        last_placeholder_sent = now_ts
+                        yield chunk
+            time.sleep(0.05)
             continue
 
         frame_count += 1
@@ -722,6 +760,15 @@ def set_location():
     return {"status": "error", "message": "Lokasi tidak valid"}, 400
 
 
+@app.route("/health")
+def health():
+    return {
+        "status": "ok",
+        "models_loaded": True,
+        "camera_connected": bool(camera and camera.is_opened())
+    }
+
+
 @app.route("/camera", methods=["GET", "POST"])
 def camera_config():
 
@@ -761,10 +808,21 @@ def camera_config():
 
 
 # ==================================
+# INISIALISASI KAMERA OPSIONAL (SAAT STARTUP)
+# ==================================
+
+if CAMERA_SOURCE is not None:
+    camera = LatestCameraReader(CAMERA_SOURCE)
+    camera.start()
+
+
+# ==================================
 # JALANKAN SERVER
 # ==================================
 
 if __name__ == "__main__":
+
+    port = int(os.environ.get("PORT", 5000))
 
     print("=" * 45)
     print("HUMAN ACTIVITY DETECTION")
@@ -772,14 +830,12 @@ if __name__ == "__main__":
 
     print("Menghubungkan ke sumber kamera...")
     print(f"Source     : {CAMERA_SOURCE}")
-
-    camera = LatestCameraReader(CAMERA_SOURCE)
-    camera.start()
+    print(f"Port       : {port}")
 
     try:
         app.run(
             host="0.0.0.0",
-            port=5000,
+            port=port,
             debug=False,
             threaded=True
         )
