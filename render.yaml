@@ -1,9 +1,0 @@
-services:
-  - type: web
-    name: human-activity-detection-yolov8
-    runtime: docker
-    dockerfilePath: ./Dockerfile
-    healthCheckPath: /health
-    envVars:
-      - key: PORT
-        value: 10000
