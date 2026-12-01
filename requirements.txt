@@ -1,6 +1,6 @@
 streamlit
-numpy==1.26.4
-opencv-python-headless==4.10.0.84
-pandas==2.1.4
+numpy>=1.26.0,<2.0
+opencv-python-headless
+pandas>=2.1.0
 requests
 ultralytics
