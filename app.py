@@ -7,14 +7,18 @@ from datetime import datetime
 import requests
 import threading
 import time
+import re
+import os
+import json
 
 app = Flask(__name__)
 
 # ==================================
-# KONFIGURASI SUMBER VIDEO (NON-VPN)
+# KONFIGURASI SUMBER VIDEO (JARAK JAUH / MULTI-JARINGAN)
 # ==================================
 
-CAMERA_SOURCE = None
+CONFIG_FILE = "camera_config.json"
+DEFAULT_CAMERA_SOURCE = None  # Bisa diisi URL default, misal "http://100.x.x.x:4747/video" atau "https://xxxx.ngrok-free.app/video"
 
 FRAME_WIDTH = 640
 FRAME_HEIGHT = 360
@@ -22,6 +26,10 @@ YOLO_IMGSZ = 256
 OBJECT_EVERY_N_FRAMES = 5
 JPEG_QUALITY = 58
 DEBUG_ACTIVITY = True
+
+# Timeout lebih panjang untuk koneksi jarak jauh / beda gedung / seluler
+REMOTE_OPEN_TIMEOUT_MS = 8000
+REMOTE_READ_TIMEOUT_MS = 8000
 
 # ==================================
 # KONFIGURASI GOOGLE SPREADSHEET
@@ -55,6 +63,30 @@ FITNESS_MIN_CONSISTENT_FRAMES = 10
 ALLOWED_LOCATIONS = ["Taman Kebugaran", "Hutan Kota UNESA"]
 
 
+def load_saved_camera_source():
+    if os.path.exists(CONFIG_FILE):
+        try:
+            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+                src = saved.get("source")
+                if src is not None and str(src).strip() != "":
+                    return int(src) if isinstance(src, int) or str(src).isdigit() else str(src).strip()
+        except Exception as exc:
+            print(f"[CONFIG WARNING] Gagal membaca {CONFIG_FILE}: {exc}")
+    return DEFAULT_CAMERA_SOURCE
+
+
+def save_camera_source(source_val):
+    try:
+        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump({"source": source_val}, f, indent=2)
+    except Exception as exc:
+        print(f"[CONFIG WARNING] Gagal menyimpan {CONFIG_FILE}: {exc}")
+
+
+CAMERA_SOURCE = load_saved_camera_source()
+
+
 class LatestCameraReader:
     def __init__(self, source):
         self.source = source
@@ -68,6 +100,40 @@ class LatestCameraReader:
         if self.source is not None:
             self._open_capture()
 
+    def _build_candidate_sources(self):
+        if isinstance(self.source, int):
+            return [self.source]
+        s = str(self.source).strip()
+        if not s:
+            return []
+
+        candidates = [s]
+
+        # Jika hanya diberikan http://<ip> tanpa port, coba tambahkan :4747/video
+        m_ip = re.match(r"^(http://)(\d{1,3}(?:\.\d{1,3}){3})(/?)$", s)
+        if m_ip:
+            proto, host, _ = m_ip.groups()
+            candidates.append(f"{proto}{host}:4747/video")
+            candidates.append(f"{proto}{host}:4747/mjpegfeed")
+
+        # Jika URL publik tunnel (https://domain.tld) tanpa path, coba /video dan /mjpegfeed
+        m_domain = re.match(r"^(https?://[^/]+)(/?)$", s)
+        if m_domain and not m_ip:
+            base = m_domain.group(1)
+            if not base.endswith("/video"):
+                candidates.append(f"{base}/video")
+            if not base.endswith("/mjpegfeed"):
+                candidates.append(f"{base}/mjpegfeed")
+
+        # Hilangkan duplikat dengan mempertahankan urutan
+        seen = set()
+        unique_candidates = []
+        for item in candidates:
+            if item not in seen:
+                seen.add(item)
+                unique_candidates.append(item)
+        return unique_candidates
+
     def _open_capture(self):
         if self.source is None:
             return
@@ -76,14 +142,35 @@ class LatestCameraReader:
                 self.cap.release()
             except Exception:
                 pass
+            self.cap = None
+
         if isinstance(self.source, int):
             cap = cv2.VideoCapture(self.source)
-        else:
-            cap = cv2.VideoCapture(self.source, cv2.CAP_FFMPEG)
-            cap.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 2500)
-            cap.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, 2000)
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        self.cap = cap
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            self.cap = cap
+            return
+
+        # Lewati halaman warning ngrok / tunnel pada backend FFmpeg OpenCV
+        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
+            "headers;ngrok-skip-browser-warning: true\r\nUser-Agent: Mozilla/5.0\r\n"
+        )
+
+        for cand in self._build_candidate_sources():
+            if DEBUG_ACTIVITY:
+                print(f"[CAMERA TRY] Mencoba stream: {cand}")
+            cap = cv2.VideoCapture(cand, cv2.CAP_FFMPEG)
+            cap.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, REMOTE_OPEN_TIMEOUT_MS)
+            cap.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, REMOTE_READ_TIMEOUT_MS)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            if cap.isOpened():
+                if DEBUG_ACTIVITY:
+                    print(f"[CAMERA OK] Terhubung ke: {cand}")
+                self.cap = cap
+                return
+            try:
+                cap.release()
+            except Exception:
+                pass
 
     def is_opened(self):
         return self.source is not None and self.cap is not None and self.cap.isOpened()
@@ -101,7 +188,7 @@ class LatestCameraReader:
             if not self.is_opened():
                 with self.lock:
                     self.ok = False
-                time.sleep(0.4)
+                time.sleep(1.0)
                 self._open_capture()
                 fail_count = 0
                 continue
@@ -111,10 +198,17 @@ class LatestCameraReader:
                 fail_count += 1
                 with self.lock:
                     self.ok = False
-                if fail_count >= 3:
-                    self._open_capture()
+                # Toleransi hingga 8 frame gagal untuk jaringan jarak jauh sebelum reconnect
+                if fail_count >= 8:
+                    try:
+                        self.cap.release()
+                    except Exception:
+                        pass
+                    self.cap = None
                     fail_count = 0
-                time.sleep(0.05)
+                    time.sleep(1.0)
+                else:
+                    time.sleep(0.08)
                 continue
 
             fail_count = 0
@@ -135,9 +229,13 @@ class LatestCameraReader:
     def release(self):
         self.running = False
         if self.thread is not None and self.thread.is_alive():
-            self.thread.join(timeout=1.0)
+            self.thread.join(timeout=1.5)
         if self.cap is not None:
-            self.cap.release()
+            try:
+                self.cap.release()
+            except Exception:
+                pass
+            self.cap = None
 
 
 camera = None
@@ -162,7 +260,7 @@ person_label_buffers = {}
 person_stable_states = {}
 person_movements = {}
 
-current_activity = "Menunggu aktivitas..."
+current_activity = "Menunggu koneksi kamera..."
 current_score = 0
 current_people = []
 current_location = "Taman Kebugaran"
@@ -184,7 +282,6 @@ ANIMALS = [
 # ==================================
 
 def calculate_angle(a, b, c):
-
     a = np.array(a)
     b = np.array(b)
     c = np.array(c)
@@ -203,7 +300,6 @@ def calculate_angle(a, b, c):
 
 
 def smooth_person_label(person_key, raw_activity, raw_score, location_name="Hutan Kota UNESA"):
-
     is_fitness = (location_name == "Taman Kebugaran")
     win_size = FITNESS_SMOOTHING_WINDOW if is_fitness else SMOOTHING_WINDOW
     min_req = FITNESS_MIN_CONSISTENT_FRAMES if is_fitness else MIN_CONSISTENT_FRAMES
@@ -249,7 +345,6 @@ def smooth_person_label(person_key, raw_activity, raw_score, location_name="Huta
 # ==================================
 
 def classify_activity(keypoints, scores, detected_objects, frame_shape, location_name, person_key):
-
     global person_histories, person_movements
 
     if person_key not in person_histories:
@@ -354,34 +449,39 @@ def classify_activity(keypoints, scores, detected_objects, frame_shape, location
 # ==================================
 
 def build_people_rows(tanggal_str, pukul_menit_str, people_summary, location_name):
-    total_orang = len(people_summary) if people_summary else 0
+    valid_people = [
+        p for p in (people_summary or [])
+        if str(p.get("activity", "")).strip() and str(p.get("activity", "")).strip() != "Posisi Tubuh Tidak Jelas"
+    ]
+    total_orang = len(valid_people)
 
-    if not people_summary:
+    if total_orang == 0:
         return [[
             tanggal_str,
             pukul_menit_str,
             "Tidak Ada Orang",
-            "0%",
             0,
-            location_name
+            f"Tidak ada orang terdeteksi di kamera ({location_name})"
         ]]
 
-    # Gabungkan semua orang menjadi 1 baris per menit
-    person_list = [f"{p['person']} ({p['activity']})" for p in people_summary]
-    combined_person_str = ", ".join(person_list)
+    person_details = []
+    activities = []
+    for p in valid_people:
+        act = p.get("activity", "Berdiri")
+        sc = int(p.get("score", 0))
+        mov = float(person_movements.get(p.get("person", ""), 0.0))
+        activities.append(act)
+        person_details.append(f"{p['person']} {act.lower()} (akurasi deteksi {sc}%, gerakan {mov:.3f}, {location_name})")
 
-    # Hitung rata-rata akurasi dari orang yang terdeteksi valid
-    valid_scores = [int(p.get("score", 0)) for p in people_summary if int(p.get("score", 0)) > 0]
-    avg_score = int(round(sum(valid_scores) / len(valid_scores))) if valid_scores else 0
-    akurasi_str = f"{avg_score}%"
+    status_dominan = max(set(activities), key=activities.count)
+    detail_gabungan = " | ".join(person_details)
 
     return [[
         tanggal_str,
         pukul_menit_str,
-        combined_person_str,
-        akurasi_str,
+        status_dominan,
         int(total_orang),
-        location_name
+        detail_gabungan
     ]]
 
 
@@ -407,14 +507,16 @@ def log_to_spreadsheet(activity_label, score_val, people_summary, location_name)
         last_sheet_log_time = now_ts
 
         rows = build_people_rows(tanggal_str, pukul_menit_str, people_summary, location_name)
-        total_orang = len(people_summary) if people_summary else 0
+        row = rows[0]
 
         payload = {
-            "tanggal": tanggal_str,
-            "pukul": pukul_menit_str,
-            "total_orang": int(total_orang),
-            "lokasi": location_name,
-            "rows": rows
+            "tanggal": row[0],
+            "pukul": row[1],
+            "status": row[2],
+            "total_pengunjung": row[3],
+            "detail_pengunjung": row[4],
+            "aktivitas_pengunjung": row[4],
+            "lokasi": location_name
         }
 
         if DEBUG_ACTIVITY:
@@ -441,7 +543,6 @@ def log_to_spreadsheet(activity_label, score_val, people_summary, location_name)
 # ==================================
 
 def generate_frames():
-
     global current_activity, current_score, current_people, current_location
     global frame_count, last_detected_objects, person_histories
     global person_label_buffers, person_stable_states, person_movements
@@ -449,7 +550,6 @@ def generate_frames():
     last_seen_id = -1
 
     while True:
-
         if camera is None:
             time.sleep(0.05)
             continue
@@ -474,7 +574,6 @@ def generate_frames():
         )
 
         if frame_count % OBJECT_EVERY_N_FRAMES == 0:
-
             object_results = object_model(
                 frame,
                 imgsz=YOLO_IMGSZ,
@@ -499,7 +598,6 @@ def generate_frames():
         active_keys = set()
 
         for result in pose_results:
-
             frame = result.plot(boxes=False, labels=False, conf=False)
 
             if result.keypoints is None or len(result.keypoints.data) == 0:
@@ -667,12 +765,25 @@ def normalize_camera_source(source_type, raw_source):
     if raw_str.isdigit():
         return int(raw_str)
 
+    # Deteksi domain publik tunnel (ngrok, pinggy, cloudflare, localtunnel) -> gunakan https://
     if not raw_str.startswith(("http://", "https://", "rtsp://")):
-        raw_str = "http://" + raw_str
+        is_public_tunnel = any(
+            dom in raw_str.lower()
+            for dom in [".ngrok", ".pinggy", ".trycloudflare.com", ".loca.lt", ".serveo.net"]
+        )
+        raw_str = ("https://" if is_public_tunnel else "http://") + raw_str
 
-    if raw_str.startswith(("http://", "https://")) and not raw_str.rstrip("/").endswith("/video"):
-        if ":4747" in raw_str:
-            raw_str = raw_str.rstrip("/") + "/video"
+    if raw_str.startswith(("http://", "https://")):
+        without_scheme = raw_str.split("://", 1)[1]
+        if "/" not in without_scheme:
+            # Jika IP tanpa port (misal 192.168.100.85 atau IP Tailscale 100.x.x.x), tambah :4747/video
+            if re.match(r"^\d{1,3}(?:\.\d{1,3}){3}$", without_scheme):
+                raw_str = f"{raw_str}:4747/video"
+            elif without_scheme.endswith(":4747"):
+                raw_str = f"{raw_str}/video"
+            elif raw_str.startswith("https://"):
+                # Domain tunnel publik tidak memakai :4747, langsung arahkan ke /video
+                raw_str = f"{raw_str.rstrip('/')}/video"
 
     return raw_str
 
@@ -683,13 +794,11 @@ def normalize_camera_source(source_type, raw_source):
 
 @app.route("/")
 def index():
-
     return render_template("index.html")
 
 
 @app.route("/video")
 def video():
-
     return Response(
         generate_frames(),
         mimetype="multipart/x-mixed-replace; boundary=frame"
@@ -698,7 +807,6 @@ def video():
 
 @app.route("/activity")
 def activity():
-
     return {
         "activity": current_activity,
         "score": current_score,
@@ -709,7 +817,6 @@ def activity():
 
 @app.route("/location", methods=["POST"])
 def set_location():
-
     global current_location
 
     data = request.get_json(silent=True) or {}
@@ -724,7 +831,6 @@ def set_location():
 
 @app.route("/camera", methods=["GET", "POST"])
 def camera_config():
-
     global camera, CAMERA_SOURCE
 
     if request.method == "GET":
@@ -744,12 +850,15 @@ def camera_config():
     try:
         if camera is not None:
             camera.release()
+            camera = None
         CAMERA_SOURCE = new_source
-        new_cam = LatestCameraReader(CAMERA_SOURCE)
-        new_cam.start()
-        camera = new_cam
-        time.sleep(0.5)
-        connected = camera.is_opened()
+        save_camera_source(CAMERA_SOURCE)
+        if CAMERA_SOURCE is not None:
+            new_cam = LatestCameraReader(CAMERA_SOURCE)
+            new_cam.start()
+            camera = new_cam
+            time.sleep(0.8)
+        connected = bool(camera and camera.is_opened())
         return {
             "status": "ok",
             "source": "" if CAMERA_SOURCE is None else str(CAMERA_SOURCE),
@@ -765,9 +874,8 @@ def camera_config():
 # ==================================
 
 if __name__ == "__main__":
-
     print("=" * 45)
-    print("HUMAN ACTIVITY DETECTION")
+    print("HUMAN ACTIVITY DETECTION (REMOTE READY)")
     print("=" * 45)
 
     print("Menghubungkan ke sumber kamera...")
