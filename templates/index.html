@@ -314,6 +314,7 @@
           <label class="field-label" for="sourceTypeSelect">Jenis sumber</label>
           <select id="sourceTypeSelect" style="width: 100%;" onchange="handleSourceTypeChange()">
             <option value="ip">IP Camera / Kamera HP</option>
+            <option value="cctv">CCTV Asli (RTSP)</option>
             <option value="webcam">Kamera Laptop (0)</option>
           </select>
         </div>
@@ -336,7 +337,7 @@
         </div>
       </div>
 
-      <p class="hint-text">
+      <p class="hint-text" id="sourceHintText">
         Pastikan aplikasi kamera HP aktif di jaringan yang sama, lalu masukkan IP &amp; port atau URL stream tanpa mengubah kode Python.
       </p>
 
@@ -375,13 +376,35 @@
     function handleSourceTypeChange() {
       const type = document.getElementById("sourceTypeSelect").value;
       const input = document.getElementById("streamUrlInput");
+      const hint = document.getElementById("sourceHintText");
+
       if (type === "webcam") {
         input.value = "0";
         input.disabled = true;
+        input.placeholder = "0";
+        if (hint) {
+          hint.textContent =
+            "Menggunakan kamera internal laptop (indeks 0) tanpa perlu memasukkan URL stream.";
+        }
+      } else if (type === "cctv") {
+        input.disabled = false;
+        if (input.value === "0") {
+          input.value = "";
+        }
+        input.placeholder = "rtsp://admin:password@192.168.1.10:554/Streaming/Channels/101";
+        if (hint) {
+          hint.textContent =
+            "Masukkan URL RTSP CCTV asli (contoh: rtsp://admin:password@192.168.1.10:554/Streaming/Channels/101) pada jaringan yang sama.";
+        }
       } else {
         input.disabled = false;
         if (input.value === "0") {
           input.value = "";
+        }
+        input.placeholder = "Masukkan IP:port atau URL stream (contoh: 192.168.110.216:4747)";
+        if (hint) {
+          hint.textContent =
+            "Pastikan aplikasi kamera HP aktif di jaringan yang sama, lalu masukkan IP & port atau URL stream tanpa mengubah kode Python.";
         }
       }
     }
@@ -423,6 +446,9 @@
         const data = await res.json();
 
         if (res.ok && data.status === "ok") {
+          if (data.source) {
+            document.getElementById("streamUrlInput").value = data.source;
+          }
           statusEl.textContent = `Status: ${data.message} (${data.source})`;
           appendLog(`${data.message} -> ${data.source}`);
           const img = document.getElementById("videoFeed");

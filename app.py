@@ -2,8 +2,10 @@ from flask import Flask, render_template, Response, request
 from ultralytics import YOLO
 import cv2
 import numpy as np
+import torch
 from collections import deque
 from datetime import datetime
+import gc
 import requests
 import threading
 import time
@@ -16,30 +18,40 @@ app = Flask(__name__)
 # ==================================
 # KONFIGURASI SUMBER VIDEO (JARAK JAUH / MULTI-JARINGAN)
 # ==================================
-
 CONFIG_FILE = "camera_config.json"
-DEFAULT_CAMERA_SOURCE = None  # Bisa diisi URL default, misal "http://100.x.x.x:4747/video" atau "https://xxxx.ngrok-free.app/video"
-
+DEFAULT_CAMERA_SOURCE = os.environ.get("CAMERA_SOURCE") or None  # Bisa diisi URL default, misal "http://100.x.x.x:4747/video"
 FRAME_WIDTH = 640
 FRAME_HEIGHT = 360
 YOLO_IMGSZ = 256
-OBJECT_EVERY_N_FRAMES = 5
 JPEG_QUALITY = 58
 DEBUG_ACTIVITY = True
 
-# Timeout lebih panjang untuk koneksi jarak jauh / beda gedung / seluler
+# Pengaturan skip frame, jeda inferensi & hemat CPU/RAM untuk 2 model YOLOv8
+PROCESS_EVERY_N_FRAMES = 2        # Proses YOLOv8 tiap N frame yang masuk dari kamera
+OBJECT_EVERY_N_FRAMES = 5         # Proses object_model (yolov8n.pt) tiap N kali inferensi pose
+INFERENCE_MIN_INTERVAL = 0.20     # Jeda minimum antar inferensi YOLO (detik) -> maks ~5 FPS
+STREAM_YIELD_INTERVAL = 0.12      # Jeda pengiriman frame MJPEG ke browser
+READER_POLL_SLEEP = 0.02          # Jeda ringan reader kamera agar thread baca tidak spin 100% CPU
+GC_EVERY_N_INFERENCES = 100       # Bersihkan cache memori berkala tiap N inferensi
+TORCH_NUM_THREADS = 2             # Batasi thread CPU PyTorch agar CPU tidak penuh
+
+# Pengaturan timeout & auto-reconnect stream kamera
 REMOTE_OPEN_TIMEOUT_MS = 8000
 REMOTE_READ_TIMEOUT_MS = 8000
+READ_FAIL_THRESHOLD = 5           # Jumlah gagal baca berturut-turut sebelum reconnect
+STREAM_STALE_TIMEOUT = 8.0        # Anggap terputus jika tidak ada frame baru selama N detik
+RECONNECT_BASE_DELAY = 1.0        # Jeda awal sebelum mencoba reconnect (detik)
+RECONNECT_MAX_DELAY = 5.0         # Jeda maksimal backoff reconnect (detik)
 
 # ==================================
 # KONFIGURASI GOOGLE SPREADSHEET
 # ==================================
-
 SHEET_WEBHOOK_URL = (
     "https://script.google.com/macros/s/"
-    "AKfycbyM-UMwk_4bg1o_nxaeEecMhTW-gY1jZV5cmYUz_G1PHcJ4atqBpft9lwklL30AuTzY/exec"
+    "AKfycbxxKcp1lueL2Biif0n6qaVILsu8lPdEojvjIKVa8YQSCsGC8-9gpWGefjnSRX_OV3xe/exec"
 )
-SHEET_LOG_INTERVAL = 60.0  # interval kirim log ke Spreadsheet: 60 detik (1 menit)
+SHEET_LOG_INTERVAL = 60.0         # Interval kirim log ke Spreadsheet: 60 detik (1 menit)
+EMPTY_LOG_COOLDOWN = 20.0         # Jeda minimal jika belum ada orang terdeteksi agar tidak spam
 
 # Ambang pergerakan (diperlonggar agar gerak kecil saat duduk tidak memicu Berjalan/Berdiri)
 STEP_MIN_THRESHOLD = 0.045
@@ -88,17 +100,21 @@ CAMERA_SOURCE = load_saved_camera_source()
 
 
 class LatestCameraReader:
+    """Pembaca frame kamera di thread terpisah dengan auto-reconnect dan backoff."""
+
     def __init__(self, source):
         self.source = source
         self.cap = None
         self.lock = threading.Lock()
         self.latest_frame = None
         self.frame_id = 0
+        self.last_frame_time = 0.0
         self.ok = False
         self.running = False
         self.thread = None
-        if self.source is not None:
-            self._open_capture()
+        self.candidate_index = 0
+        self.active_source = None
+        self.status_message = "Menunggu koneksi kamera..."
 
     def _build_candidate_sources(self):
         if isinstance(self.source, int):
@@ -107,8 +123,11 @@ class LatestCameraReader:
         if not s:
             return []
 
-        candidates = [s]
+        # Stream RTSP / RTSPS digunakan langsung tanpa rotasi port HTTP/DroidCam
+        if s.lower().startswith(("rtsp://", "rtsps://")):
+            return [s]
 
+        candidates = [s]
         # Jika hanya diberikan http://<ip> tanpa port, coba tambahkan :4747/video
         m_ip = re.match(r"^(http://)(\d{1,3}(?:\.\d{1,3}){3})(/?)$", s)
         if m_ip:
@@ -134,9 +153,7 @@ class LatestCameraReader:
                 unique_candidates.append(item)
         return unique_candidates
 
-    def _open_capture(self):
-        if self.source is None:
-            return
+    def _release_capture(self):
         if self.cap is not None:
             try:
                 self.cap.release()
@@ -144,39 +161,85 @@ class LatestCameraReader:
                 pass
             self.cap = None
 
+    def _sleep_interruptible(self, seconds):
+        deadline = time.monotonic() + seconds
+        while self.running and time.monotonic() < deadline:
+            time.sleep(0.1)
+
+    def _open_capture(self):
+        if self.source is None or not self.running:
+            return False
+        self._release_capture()
+
         if isinstance(self.source, int):
             cap = cv2.VideoCapture(self.source)
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-            self.cap = cap
-            return
+            if cap.isOpened():
+                self.cap = cap
+                self.active_source = self.source
+                self.last_frame_time = time.monotonic()
+                if DEBUG_ACTIVITY:
+                    print(f"[CAMERA OK] Terhubung ke webcam index {self.source}")
+                return True
+            try:
+                cap.release()
+            except Exception:
+                pass
+            return False
 
-        # Lewati halaman warning ngrok / tunnel pada backend FFmpeg OpenCV
-        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
-            "headers;ngrok-skip-browser-warning: true\r\nUser-Agent: Mozilla/5.0\r\n"
-        )
+        candidates = self._build_candidate_sources()
+        if not candidates:
+            return False
 
-        for cand in self._build_candidate_sources():
+        # Prioritaskan kandidat terakhir yang pernah berhasil, lalu lanjutkan rotasi jika gagal
+        start_idx = self.candidate_index % len(candidates)
+        ordered = candidates[start_idx:] + candidates[:start_idx]
+
+        for offset, cand in enumerate(ordered):
+            if not self.running:
+                return False
+            is_rtsp = cand.lower().startswith(("rtsp://", "rtsps://"))
+            if is_rtsp:
+                os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
+            else:
+                os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
+                    "headers;ngrok-skip-browser-warning: true\r\nUser-Agent: Mozilla/5.0\r\n"
+                )
+
             if DEBUG_ACTIVITY:
                 print(f"[CAMERA TRY] Mencoba stream: {cand}")
             cap = cv2.VideoCapture(cand, cv2.CAP_FFMPEG)
             cap.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, REMOTE_OPEN_TIMEOUT_MS)
             cap.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, REMOTE_READ_TIMEOUT_MS)
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
             if cap.isOpened():
                 if DEBUG_ACTIVITY:
                     print(f"[CAMERA OK] Terhubung ke: {cand}")
                 self.cap = cap
-                return
+                self.active_source = cand
+                self.candidate_index = (start_idx + offset) % len(candidates)
+                self.last_frame_time = time.monotonic()
+                return True
             try:
                 cap.release()
             except Exception:
                 pass
 
+        self.candidate_index = (self.candidate_index + 1) % len(candidates)
+        return False
+
     def is_opened(self):
         return self.source is not None and self.cap is not None and self.cap.isOpened()
 
+    def is_connected(self):
+        with self.lock:
+            if not self.ok or self.latest_frame is None:
+                return False
+            return (time.monotonic() - self.last_frame_time) <= STREAM_STALE_TIMEOUT
+
     def start(self):
-        if self.source is None:
+        if self.source is None or self.running:
             return
         self.running = True
         self.thread = threading.Thread(target=self._reader_loop, daemon=True)
@@ -184,58 +247,76 @@ class LatestCameraReader:
 
     def _reader_loop(self):
         fail_count = 0
+        reconnect_delay = RECONNECT_BASE_DELAY
         while self.running:
             if not self.is_opened():
                 with self.lock:
                     self.ok = False
-                time.sleep(1.0)
-                self._open_capture()
+                    self.status_message = "Menghubungkan ke kamera..."
+                opened = self._open_capture()
                 fail_count = 0
+                if not opened:
+                    with self.lock:
+                        self.status_message = "Kamera terputus, mencoba reconnect..."
+                    self._sleep_interruptible(reconnect_delay)
+                    reconnect_delay = min(reconnect_delay * 1.5, RECONNECT_MAX_DELAY)
                 continue
 
             success, frame = self.cap.read()
+            now_mono = time.monotonic()
             if not success or frame is None:
                 fail_count += 1
-                with self.lock:
-                    self.ok = False
-                # Toleransi hingga 8 frame gagal untuk jaringan jarak jauh sebelum reconnect
-                if fail_count >= 8:
-                    try:
-                        self.cap.release()
-                    except Exception:
-                        pass
-                    self.cap = None
+                stale = (self.last_frame_time > 0) and ((now_mono - self.last_frame_time) > STREAM_STALE_TIMEOUT)
+                if fail_count >= READ_FAIL_THRESHOLD or stale:
+                    if DEBUG_ACTIVITY:
+                        print(f"[CAMERA RECONNECT] Stream terputus (gagal={fail_count}), reconnect dalam {reconnect_delay:.1f}s...")
+                    with self.lock:
+                        self.ok = False
+                        self.status_message = "Koneksi terputus, mencoba reconnect..."
+                    self._release_capture()
                     fail_count = 0
-                    time.sleep(1.0)
+                    self._sleep_interruptible(reconnect_delay)
+                    reconnect_delay = min(reconnect_delay * 1.5, RECONNECT_MAX_DELAY)
                 else:
                     time.sleep(0.08)
                 continue
 
             fail_count = 0
-            resized = cv2.resize(frame, (FRAME_WIDTH, FRAME_HEIGHT))
+            reconnect_delay = RECONNECT_BASE_DELAY
+            if frame.shape[1] != FRAME_WIDTH or frame.shape[0] != FRAME_HEIGHT:
+                frame = cv2.resize(frame, (FRAME_WIDTH, FRAME_HEIGHT))
             with self.lock:
-                self.latest_frame = resized
+                self.latest_frame = frame
                 self.frame_id += 1
+                self.last_frame_time = now_mono
                 self.ok = True
+                self.status_message = "Terhubung"
+            time.sleep(READER_POLL_SLEEP)
 
     def get_latest_frame(self, last_seen_id=-1):
         with self.lock:
             if not self.ok or self.latest_frame is None:
                 return False, None, last_seen_id
+            if (time.monotonic() - self.last_frame_time) > STREAM_STALE_TIMEOUT:
+                self.ok = False
+                self.status_message = "Stream kamera macet, mencoba reconnect..."
+                return False, None, last_seen_id
             if self.frame_id == last_seen_id:
                 return False, None, last_seen_id
             return True, self.latest_frame.copy(), self.frame_id
 
+    def get_status_message(self):
+        with self.lock:
+            return self.status_message
+
     def release(self):
         self.running = False
         if self.thread is not None and self.thread.is_alive():
-            self.thread.join(timeout=1.5)
-        if self.cap is not None:
-            try:
-                self.cap.release()
-            except Exception:
-                pass
-            self.cap = None
+            self.thread.join(timeout=2.0)
+        self._release_capture()
+        with self.lock:
+            self.latest_frame = None
+            self.ok = False
 
 
 camera = None
@@ -243,31 +324,30 @@ camera = None
 # ==================================
 # LOAD MODEL YOLO
 # ==================================
-
 print("Memuat model YOLOv8...")
-
+try:
+    torch.set_num_threads(TORCH_NUM_THREADS)
+except Exception:
+    pass
 pose_model = YOLO("yolov8n-pose.pt")
 object_model = YOLO("yolov8n.pt")
-
 print("Model berhasil dimuat!")
 
 # ==================================
 # VARIABEL AKTIVITAS, LOKASI & LOG
 # ==================================
-
 person_histories = {}
 person_label_buffers = {}
 person_stable_states = {}
 person_movements = {}
-
 current_activity = "Menunggu koneksi kamera..."
 current_score = 0
 current_people = []
 current_location = "Taman Kebugaran"
-
 frame_count = 0
 last_detected_objects = []
 last_sheet_log_time = 0.0
+last_empty_log_time = 0.0
 last_logged_minute_key = ""
 sheet_log_lock = threading.Lock()
 
@@ -280,22 +360,17 @@ ANIMALS = [
 # ==================================
 # HITUNG SUDUT TUBUH & STABILISASI
 # ==================================
-
 def calculate_angle(a, b, c):
     a = np.array(a)
     b = np.array(b)
     c = np.array(c)
-
     radians = (
         np.arctan2(c[1] - b[1], c[0] - b[0])
         - np.arctan2(a[1] - b[1], a[0] - b[0])
     )
-
     angle = abs(radians * 180.0 / np.pi)
-
     if angle > 180:
         angle = 360 - angle
-
     return angle
 
 
@@ -323,44 +398,34 @@ def smooth_person_label(person_key, raw_activity, raw_score, location_name="Huta
 
     best_act, best_count = max(counts.items(), key=lambda item: item[1])
     best_score = int(np.mean(scores_by_act[best_act]))
-
     prev_act, prev_score = person_stable_states.get(person_key, (raw_activity, raw_score))
 
     if prev_act == "Duduk" and raw_activity == "Berdiri" and best_count < win_size:
         return prev_act, prev_score
-
     if prev_act == raw_activity:
         person_stable_states[person_key] = (raw_activity, raw_score)
         return raw_activity, raw_score
-
     if best_count >= min_req:
         person_stable_states[person_key] = (best_act, best_score)
         return best_act, best_score
-
     return prev_act, prev_score
 
 
 # ==================================
 # KLASIFIKASI AKTIVITAS PER ORANG
 # ==================================
-
 def classify_activity(keypoints, scores, detected_objects, frame_shape, location_name, person_key):
     global person_histories, person_movements
-
     if person_key not in person_histories:
         person_histories[person_key] = deque(maxlen=12)
-
     history = person_histories[person_key]
 
     left_shoulder = keypoints[5]
     right_shoulder = keypoints[6]
-
     left_hip = keypoints[11]
     right_hip = keypoints[12]
-
     left_knee = keypoints[13]
     right_knee = keypoints[14]
-
     left_ankle = keypoints[15]
     right_ankle = keypoints[16]
 
@@ -371,7 +436,6 @@ def classify_activity(keypoints, scores, detected_objects, frame_shape, location
     hip_y = (left_hip[1] + right_hip[1]) / 2
     shoulder_y = (left_shoulder[1] + right_shoulder[1]) / 2
     torso_height = max(abs(hip_y - shoulder_y), 1.0)
-
     body_scale = max(torso_height * 2.8, diag * 0.85)
 
     angles = []
@@ -379,7 +443,6 @@ def classify_activity(keypoints, scores, detected_objects, frame_shape, location
         angles.append(calculate_angle(left_hip, left_knee, left_ankle))
     if min(scores[12], scores[14], scores[16]) >= 0.2:
         angles.append(calculate_angle(right_hip, right_knee, right_ankle))
-
     knee_angle = float(np.mean(angles)) if angles else None
 
     knee_ys = []
@@ -416,7 +479,6 @@ def classify_activity(keypoints, scores, detected_objects, frame_shape, location
         old_position = np.array(history[0], dtype=np.float32)
         current_position = np.array(history[-1], dtype=np.float32)
         movement = float(np.linalg.norm(current_position - old_position) / body_scale)
-
     person_movements[person_key] = movement
 
     has_animal = any(obj in ANIMALS for obj in detected_objects)
@@ -425,36 +487,28 @@ def classify_activity(keypoints, scores, detected_objects, frame_shape, location
 
     if has_animal:
         return "Melihat Hewan", 88
-
     if is_fitness and movement > sport_thresh and not is_sitting_pose:
         return "Berolahraga", 88
-
     if (has_laptop or has_book) and movement <= static_max:
         return "Belajar / Mengerjakan Tugas", 88
-
     if is_sitting_pose and movement <= static_max:
         return "Duduk", 88
-
     if movement > walk_thresh and not is_sitting_pose:
         return "Berjalan", 88
-
     if is_sitting_pose:
         return "Duduk", 86
-
     return "Berdiri", 85
 
 
 # ==================================
 # KIRIM LOG KE GOOGLE SPREADSHEET (1 BARIS PER 1 MENIT)
 # ==================================
-
 def build_people_rows(tanggal_str, pukul_menit_str, people_summary, location_name):
     valid_people = [
         p for p in (people_summary or [])
         if str(p.get("activity", "")).strip() and str(p.get("activity", "")).strip() != "Posisi Tubuh Tidak Jelas"
     ]
     total_orang = len(valid_people)
-
     if total_orang == 0:
         return [[
             tanggal_str,
@@ -475,7 +529,6 @@ def build_people_rows(tanggal_str, pukul_menit_str, people_summary, location_nam
 
     status_dominan = max(set(activities), key=activities.count)
     detail_gabungan = " | ".join(person_details)
-
     return [[
         tanggal_str,
         pukul_menit_str,
@@ -486,8 +539,7 @@ def build_people_rows(tanggal_str, pukul_menit_str, people_summary, location_nam
 
 
 def log_to_spreadsheet(activity_label, score_val, people_summary, location_name):
-    global last_sheet_log_time, last_logged_minute_key
-
+    global last_sheet_log_time, last_empty_log_time, last_logged_minute_key
     if not SHEET_WEBHOOK_URL:
         return
 
@@ -500,25 +552,32 @@ def log_to_spreadsheet(activity_label, score_val, people_summary, location_name)
 
         if minute_key == last_logged_minute_key:
             return
-        if last_sheet_log_time > 0 and (now_ts - last_sheet_log_time) < SHEET_LOG_INTERVAL:
-            return
-
-        last_logged_minute_key = minute_key
-        last_sheet_log_time = now_ts
 
         rows = build_people_rows(tanggal_str, pukul_menit_str, people_summary, location_name)
         row = rows[0]
+        total_terdeteksi = int(row[3])
+
+        # Jika 0 orang, jangan kunci minute_key agar deteksi orang berikutnya di menit sama tetap terkirim
+        if total_terdeteksi == 0:
+            if last_empty_log_time > 0 and (now_ts - last_empty_log_time) < EMPTY_LOG_COOLDOWN:
+                return
+            last_empty_log_time = now_ts
+        else:
+            if last_sheet_log_time > 0 and (now_ts - last_sheet_log_time) < SHEET_LOG_INTERVAL:
+                return
+            last_logged_minute_key = minute_key
+            last_sheet_log_time = now_ts
 
         payload = {
             "tanggal": row[0],
             "pukul": row[1],
             "status": row[2],
-            "total_pengunjung": row[3],
+            "total_pengunjung": total_terdeteksi,
+            "total_orang": total_terdeteksi,
             "detail_pengunjung": row[4],
             "aktivitas_pengunjung": row[4],
             "lokasi": location_name
         }
-
         if DEBUG_ACTIVITY:
             print(f"[SHEET SEND] {payload}")
 
@@ -539,59 +598,97 @@ def log_to_spreadsheet(activity_label, score_val, people_summary, location_name)
 
 
 # ==================================
-# PROSES VIDEO
+# PROSES VIDEO & CACHE INFERENSI
 # ==================================
+process_lock = threading.Lock()
+inference_count = 0
+last_inference_time = 0.0
+last_processed_raw_id = -1
+last_encoded_frame = None
+encoded_frame_id = 0
 
-def generate_frames():
+
+def make_status_frame(message):
+    """Membuat frame JPEG status saat kamera belum aktif atau sedang reconnect."""
+    canvas = np.full((FRAME_HEIGHT, FRAME_WIDTH, 3), (24, 26, 22), dtype=np.uint8)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale = 0.62
+    thickness = 2
+    (text_w, text_h), _ = cv2.getTextSize(message, font, scale, thickness)
+    x = max((FRAME_WIDTH - text_w) // 2, 16)
+    y = (FRAME_HEIGHT + text_h) // 2
+    cv2.putText(canvas, message, (x, y), font, scale, (229, 225, 212), thickness, cv2.LINE_AA)
+    ok, buf = cv2.imencode(".jpg", canvas, [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY])
+    if not ok:
+        return None
+    return (
+        b"--frame\r\n"
+        b"Content-Type: image/jpeg\r\n\r\n"
+        + buf.tobytes() +
+        b"\r\n"
+    )
+
+
+def reset_stream_cache():
+    global last_processed_raw_id, last_encoded_frame, last_detected_objects
+    with process_lock:
+        last_processed_raw_id = -1
+        last_encoded_frame = None
+        last_detected_objects = []
+
+
+def process_frame_if_due(frame, raw_id):
+    """Jalankan pose_model & object_model dengan skip frame, jeda waktu, dan cache bersama."""
     global current_activity, current_score, current_people, current_location
-    global frame_count, last_detected_objects, person_histories
-    global person_label_buffers, person_stable_states, person_movements
+    global frame_count, inference_count, last_inference_time, last_processed_raw_id
+    global last_encoded_frame, encoded_frame_id, last_detected_objects
 
-    last_seen_id = -1
-
-    while True:
-        if camera is None:
-            time.sleep(0.05)
-            continue
-
-        success, frame, last_seen_id = camera.get_latest_frame(last_seen_id)
-
-        if not success or frame is None:
-            if not camera.is_opened():
-                current_activity = "Menunggu koneksi kamera..."
-                current_score = 0
-                current_people = []
-            time.sleep(0.02)
-            continue
+    with process_lock:
+        if raw_id == last_processed_raw_id and last_encoded_frame is not None:
+            return last_encoded_frame, encoded_frame_id
 
         frame_count += 1
+        now_mono = time.monotonic()
 
-        pose_results = pose_model(
-            frame,
-            imgsz=YOLO_IMGSZ,
-            conf=0.35,
-            verbose=False
-        )
+        # Skip frame & beri jeda antar inferensi agar CPU/RAM tidak penuh
+        should_skip_frame = (frame_count % PROCESS_EVERY_N_FRAMES != 0)
+        too_soon = (now_mono - last_inference_time) < INFERENCE_MIN_INTERVAL
+        if last_encoded_frame is not None and (should_skip_frame or too_soon):
+            last_processed_raw_id = raw_id
+            return last_encoded_frame, encoded_frame_id
 
-        if frame_count % OBJECT_EVERY_N_FRAMES == 0:
-            object_results = object_model(
+        inference_count += 1
+        last_inference_time = now_mono
+        last_processed_raw_id = raw_id
+
+        with torch.no_grad():
+            pose_results = pose_model(
                 frame,
                 imgsz=YOLO_IMGSZ,
                 conf=0.35,
                 verbose=False
             )
-
-            detected_objects = []
-
-            for result in object_results:
-                for box in result.boxes:
-                    class_id = int(box.cls[0])
-                    label = object_model.names[class_id]
-                    detected_objects.append(label)
-
-            last_detected_objects = detected_objects
-        else:
-            detected_objects = last_detected_objects
+            run_object_model = (
+                inference_count == 1
+                or (inference_count % OBJECT_EVERY_N_FRAMES == 0)
+            )
+            if run_object_model:
+                object_results = object_model(
+                    frame,
+                    imgsz=YOLO_IMGSZ,
+                    conf=0.35,
+                    verbose=False
+                )
+                detected_objects = []
+                for result in object_results:
+                    for box in result.boxes:
+                        class_id = int(box.cls[0])
+                        label = object_model.names[class_id]
+                        detected_objects.append(label)
+                last_detected_objects = detected_objects
+                del object_results
+            else:
+                detected_objects = last_detected_objects
 
         people_summary = []
         person_boxes = []
@@ -599,7 +696,6 @@ def generate_frames():
 
         for result in pose_results:
             frame = result.plot(boxes=False, labels=False, conf=False)
-
             if result.keypoints is None or len(result.keypoints.data) == 0:
                 continue
 
@@ -609,7 +705,6 @@ def generate_frames():
                 if result.boxes is not None and result.boxes.xyxy is not None
                 else None
             )
-
             indices = list(range(num_people))
             if boxes_xyxy is not None and len(boxes_xyxy) == num_people:
                 indices.sort(key=lambda i: float(boxes_xyxy[i][0]))
@@ -617,12 +712,10 @@ def generate_frames():
             for person_num, idx in enumerate(indices, start=1):
                 person_label = f"Person {person_num}"
                 active_keys.add(person_label)
-
                 if boxes_xyxy is not None and idx < len(boxes_xyxy):
                     person_boxes.append((person_label, boxes_xyxy[idx]))
 
                 keypoints = result.keypoints.data[idx].cpu().numpy()
-
                 if keypoints.shape[0] < 17:
                     person_movements[person_label] = 0.0
                     people_summary.append({
@@ -634,9 +727,7 @@ def generate_frames():
 
                 points = keypoints[:, :2]
                 scores = keypoints[:, 2]
-
                 core_points = [5, 6, 11, 12]
-
                 if any(scores[i] < 0.25 for i in core_points):
                     if person_label in person_histories:
                         person_histories[person_label].clear()
@@ -666,6 +757,8 @@ def generate_frames():
                     "score": conf
                 })
 
+        del pose_results
+
         for stale_key in list(person_histories.keys()):
             if stale_key not in active_keys:
                 del person_histories[stale_key]
@@ -682,9 +775,7 @@ def generate_frames():
         for person_label, box in person_boxes:
             x1, y1, x2, y2 = [int(v) for v in box]
             color = (16, 185, 129)
-
             cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-
             (text_w, text_h), _ = cv2.getTextSize(
                 person_label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 2
             )
@@ -731,24 +822,64 @@ def generate_frames():
             frame,
             [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY]
         )
+        if inference_count % GC_EVERY_N_INFERENCES == 0:
+            gc.collect()
+        if ret:
+            last_encoded_frame = (
+                b"--frame\r\n"
+                b"Content-Type: image/jpeg\r\n\r\n"
+                + buffer.tobytes() +
+                b"\r\n"
+            )
+            encoded_frame_id += 1
+        return last_encoded_frame, encoded_frame_id
 
-        if not ret:
+
+def generate_frames():
+    global current_activity, current_score, current_people
+    last_seen_raw_id = -1
+    last_sent_encoded_id = -1
+    last_placeholder_sent = 0.0
+
+    while True:
+        active_cam = camera
+        if active_cam is None:
+            now_mono = time.monotonic()
+            if now_mono - last_placeholder_sent >= 1.0:
+                chunk = make_status_frame("Menunggu sumber kamera...")
+                if chunk is not None:
+                    last_placeholder_sent = now_mono
+                    yield chunk
+            time.sleep(0.15)
             continue
 
-        frame_bytes = buffer.tobytes()
+        success, frame, new_raw_id = active_cam.get_latest_frame(last_seen_raw_id)
+        if not success or frame is None:
+            if not active_cam.is_connected():
+                status_msg = active_cam.get_status_message()
+                current_activity = status_msg
+                current_score = 0
+                current_people = []
+                now_mono = time.monotonic()
+                if now_mono - last_placeholder_sent >= 1.0:
+                    chunk = make_status_frame(status_msg)
+                    if chunk is not None:
+                        last_placeholder_sent = now_mono
+                        yield chunk
+            time.sleep(0.05)
+            continue
 
-        yield (
-            b"--frame\r\n"
-            b"Content-Type: image/jpeg\r\n\r\n"
-            + frame_bytes +
-            b"\r\n"
-        )
+        last_seen_raw_id = new_raw_id
+        encoded_chunk, new_encoded_id = process_frame_if_due(frame, new_raw_id)
+        if encoded_chunk is not None and new_encoded_id != last_sent_encoded_id:
+            last_sent_encoded_id = new_encoded_id
+            yield encoded_chunk
+        time.sleep(STREAM_YIELD_INTERVAL)
 
 
 # ==================================
 # NORMALISASI & PENGATURAN KAMERA
 # ==================================
-
 def normalize_camera_source(source_type, raw_source):
     src_type = (source_type or "").strip().lower()
     raw_str = str(raw_source or "").strip()
@@ -765,20 +896,31 @@ def normalize_camera_source(source_type, raw_source):
     if raw_str.isdigit():
         return int(raw_str)
 
+    # Jika tipe CCTV RTSP dipilih tapi user belum menulis awalan scheme, gunakan rtsp://
+    if src_type in ["cctv", "cctv asli", "cctv rtsp", "rtsp"] and not raw_str.startswith(
+        ("rtsp://", "rtsps://", "http://", "https://")
+    ):
+        raw_str = "rtsp://" + raw_str
+
     # Deteksi domain publik tunnel (ngrok, pinggy, cloudflare, localtunnel) -> gunakan https://
-    if not raw_str.startswith(("http://", "https://", "rtsp://")):
+    if not raw_str.startswith(("http://", "https://", "rtsp://", "rtsps://")):
         is_public_tunnel = any(
             dom in raw_str.lower()
             for dom in [".ngrok", ".pinggy", ".trycloudflare.com", ".loca.lt", ".serveo.net"]
         )
         raw_str = ("https://" if is_public_tunnel else "http://") + raw_str
 
+    # URL RTSP / RTSPS dibiarkan utuh tanpa ditambah :4747/video
+    if raw_str.startswith(("rtsp://", "rtsps://")):
+        return raw_str
+
     if raw_str.startswith(("http://", "https://")):
         without_scheme = raw_str.split("://", 1)[1]
         if "/" not in without_scheme:
             # Jika IP tanpa port (misal 192.168.100.85 atau IP Tailscale 100.x.x.x), tambah :4747/video
             if re.match(r"^\d{1,3}(?:\.\d{1,3}){3}$", without_scheme):
-                raw_str = f"{raw_str}:4747/video"
+                if src_type not in ["cctv", "cctv asli", "cctv rtsp"]:
+                    raw_str = f"{raw_str}:4747/video"
             elif without_scheme.endswith(":4747"):
                 raw_str = f"{raw_str}/video"
             elif raw_str.startswith("https://"):
@@ -791,7 +933,6 @@ def normalize_camera_source(source_type, raw_source):
 # ==================================
 # FLASK ROUTES
 # ==================================
-
 @app.route("/")
 def index():
     return render_template("index.html")
@@ -818,28 +959,40 @@ def activity():
 @app.route("/location", methods=["POST"])
 def set_location():
     global current_location
-
     data = request.get_json(silent=True) or {}
     loc = data.get("location", "")
-
     if loc in ALLOWED_LOCATIONS:
         current_location = loc
         return {"status": "ok", "location": current_location}
-
     return {"status": "error", "message": "Lokasi tidak valid"}, 400
+
+
+@app.route("/health")
+def health():
+    return {
+        "status": "ok",
+        "models_loaded": True,
+        "camera_connected": bool(camera and camera.is_connected())
+    }
 
 
 @app.route("/camera", methods=["GET", "POST"])
 def camera_config():
     global camera, CAMERA_SOURCE
-
     if request.method == "GET":
         is_cam_int = isinstance(CAMERA_SOURCE, int)
+        src_str = "" if CAMERA_SOURCE is None else str(CAMERA_SOURCE)
+        if is_cam_int:
+            detected_type = "webcam"
+        elif src_str.lower().startswith(("rtsp://", "rtsps://")):
+            detected_type = "cctv"
+        else:
+            detected_type = "ip"
         return {
             "status": "ok",
-            "source_type": "webcam" if is_cam_int else "ip",
-            "source": "" if CAMERA_SOURCE is None else str(CAMERA_SOURCE),
-            "connected": bool(camera and camera.is_opened())
+            "source_type": detected_type,
+            "source": src_str,
+            "connected": bool(camera and camera.is_connected())
         }
 
     data = request.get_json(silent=True) or {}
@@ -851,14 +1004,20 @@ def camera_config():
         if camera is not None:
             camera.release()
             camera = None
+        reset_stream_cache()
         CAMERA_SOURCE = new_source
         save_camera_source(CAMERA_SOURCE)
+
         if CAMERA_SOURCE is not None:
             new_cam = LatestCameraReader(CAMERA_SOURCE)
             new_cam.start()
             camera = new_cam
-            time.sleep(0.8)
-        connected = bool(camera and camera.is_opened())
+            # Tunggu singkat agar kamera cepat langsung terbaca, tanpa memblokir lama jika remote lambat
+            wait_deadline = time.monotonic() + 1.5
+            while time.monotonic() < wait_deadline and not new_cam.is_connected():
+                time.sleep(0.1)
+
+        connected = bool(camera and camera.is_connected())
         return {
             "status": "ok",
             "source": "" if CAMERA_SOURCE is None else str(CAMERA_SOURCE),
@@ -870,24 +1029,31 @@ def camera_config():
 
 
 # ==================================
-# JALANKAN SERVER
+# INISIALISASI KAMERA OPSIONAL (SAAT STARTUP)
 # ==================================
-
-if __name__ == "__main__":
-    print("=" * 45)
-    print("HUMAN ACTIVITY DETECTION (REMOTE READY)")
-    print("=" * 45)
-
-    print("Menghubungkan ke sumber kamera...")
-    print(f"Source     : {CAMERA_SOURCE}")
-
+if CAMERA_SOURCE is not None:
     camera = LatestCameraReader(CAMERA_SOURCE)
     camera.start()
 
+
+# ==================================
+# JALANKAN SERVER
+# ==================================
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 5000))
+    print("=" * 45)
+    print("HUMAN ACTIVITY DETECTION (REMOTE READY)")
+    print("=" * 45)
+    print("Menghubungkan ke sumber kamera...")
+    print(f"Source     : {CAMERA_SOURCE}")
+    print(f"Port       : {port}")
+    if camera is None and CAMERA_SOURCE is not None:
+        camera = LatestCameraReader(CAMERA_SOURCE)
+        camera.start()
     try:
         app.run(
             host="0.0.0.0",
-            port=5000,
+            port=port,
             debug=False,
             threaded=True
         )

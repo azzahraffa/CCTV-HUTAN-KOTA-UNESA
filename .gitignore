@@ -16,3 +16,6 @@ __pycache__/
 Thumbs.db
 *.log
 tmp/
+
+backup_*/
+*.zip
