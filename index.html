@@ -3,17 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Human Activity Detection — Monitoring &amp; Koneksi</title>
+  <title>SmartPark Vision — Hutan Kota UNESA</title>
   <style>
     :root {
-      --bg-cream: #F5F1E6;
-      --card-white: #FFFFFF;
-      --forest-green: #1F3A2C;
-      --forest-hover: #162B20;
-      --charcoal: #2B2B2B;
-      --muted: #6E6A60;
-      --border: #E3DEC9;
-      --log-bg: #F3EFE4;
+      --bg: #0b120e;
+      --panel: #121d17;
+      --panel-2: #18271f;
+      --border: #253b2f;
+      --text: #ecf5ef;
+      --muted: #9ab0a3;
+      --accent: #22c55e;
+      --accent-2: #16a34a;
+      --warn: #eab308;
+      --danger: #ef4444;
     }
 
     * {
@@ -23,776 +25,587 @@
     }
 
     body {
-      background-color: var(--bg-cream);
-      color: var(--charcoal);
-      font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
-      min-height: 100vh;
-      display: flex;
-      flex-direction: column;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 20px;
     }
 
     .container {
-      width: 100%;
-      max-width: 1080px;
-      margin: 24px auto;
-      padding: 0 20px;
-      flex: 1;
+      max-width: 1320px;
+      margin: 0 auto;
     }
 
-    .top-storage-note {
-      background-color: #EEF3EE;
-      border: 1px solid #C9D8CC;
-      color: var(--forest-green);
-      border-radius: 10px;
-      padding: 10px 14px;
-      font-size: 13px;
-      font-weight: 600;
-      margin-bottom: 16px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 8px;
-    }
-
-    .card {
-      background-color: var(--card-white);
-      border-radius: 16px;
-      padding: 28px 32px;
-      box-shadow: 0 4px 18px rgba(31, 58, 44, 0.05);
-      border: 1px solid rgba(31, 58, 44, 0.06);
-      margin-bottom: 22px;
-    }
-
-    .top-bar {
+    header {
       display: flex;
       flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
       gap: 12px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 20px;
       margin-bottom: 18px;
     }
 
-    .eyebrow {
-      font-size: 11px;
+    header h1 {
+      font-size: 1.25rem;
       font-weight: 700;
-      letter-spacing: 1.2px;
-      text-transform: uppercase;
+    }
+
+    header p {
+      font-size: 0.875rem;
       color: var(--muted);
-      margin-bottom: 4px;
     }
 
-    h1, h2 {
-      font-family: Georgia, "Times New Roman", serif;
-      color: var(--charcoal);
-      font-weight: 700;
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
     }
 
-    h1 {
-      font-size: 24px;
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--warn);
     }
 
-    h2 {
-      font-size: 22px;
+    .dot.online {
+      background: var(--accent);
+    }
+
+    .dot.offline {
+      background: var(--danger);
+    }
+
+    .grid-top {
+      display: grid;
+      grid-template-columns: 1.6fr 1fr;
+      gap: 18px;
       margin-bottom: 18px;
     }
 
-    .controls-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      align-items: center;
-    }
-
-    select, input[type="text"] {
-      height: 44px;
-      padding: 0 14px;
-      border-radius: 8px;
-      border: 1px solid #C9C3B0;
-      background-color: var(--card-white);
-      color: var(--charcoal);
-      font-size: 14px;
-      outline: none;
-    }
-
-    select:focus, input[type="text"]:focus {
-      border-color: var(--forest-green);
-    }
-
-    .btn-primary {
-      height: 44px;
-      padding: 0 22px;
-      border: none;
-      border-radius: 8px;
-      background-color: var(--forest-green);
-      color: #FFFFFF;
-      font-size: 14px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: background-color 0.2s ease;
-    }
-
-    .btn-primary:hover:not(:disabled) {
-      background-color: var(--forest-hover);
-    }
-
-    .btn-primary:disabled {
-      opacity: 0.65;
-      cursor: not-allowed;
-    }
-
-    .btn-secondary {
-      height: 40px;
-      padding: 0 18px;
-      border-radius: 8px;
-      border: 1px solid #DFD9C5;
-      background-color: var(--card-white);
-      color: var(--charcoal);
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: background-color 0.2s ease;
-    }
-
-    .btn-secondary:hover {
-      background-color: var(--log-bg);
-    }
-
-    .monitor-grid {
-      display: grid;
-      grid-template-columns: 1.7fr 1fr;
-      gap: 20px;
-      align-items: start;
-    }
-
-    @media (max-width: 820px) {
-      .monitor-grid {
+    @media (max-width: 960px) {
+      .grid-top {
         grid-template-columns: 1fr;
       }
     }
 
-    .video-col {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+    }
+
+    .card h2 {
+      font-size: 1rem;
+      margin-bottom: 12px;
     }
 
     .video-box {
-      background-color: #181A16;
-      border-radius: 12px;
-      overflow: hidden;
+      position: relative;
+      width: 100%;
       aspect-ratio: 16 / 9;
+      background: #060907;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
       display: flex;
       align-items: center;
       justify-content: center;
-      border: 1px solid var(--border);
+      margin-bottom: 14px;
     }
 
     .video-box img {
       width: 100%;
       height: 100%;
-      object-fit: cover;
-      display: block;
+      object-fit: contain;
+      display: none;
     }
 
-    /* Mini dashboard 3 menit pertama x 3 kolom di bawah kamera */
-    .mini-dash {
-      background-color: var(--log-bg);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 10px 12px;
-    }
-
-    .mini-dash-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      margin-bottom: 6px;
-      min-height: 20px;
-      flex-wrap: wrap;
-    }
-
-    .mini-dash-title {
-      font-size: 11.5px;
-      font-weight: 700;
-      color: var(--forest-green);
-      letter-spacing: 0.3px;
-    }
-
-    .sync-toast {
-      font-size: 11.5px;
-      font-weight: 600;
-      color: var(--forest-green);
-      background-color: #E4EFE6;
-      border: 1px solid #BBD2C0;
-      padding: 2px 8px;
-      border-radius: 999px;
-      opacity: 0;
-      transition: opacity 0.35s ease;
-      pointer-events: none;
-    }
-
-    .sync-toast.show {
-      opacity: 1;
-    }
-
-    .mini-table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 12px;
-      background-color: var(--card-white);
-      border-radius: 8px;
-      overflow: hidden;
-    }
-
-    .mini-table th,
-    .mini-table td {
-      padding: 6px 8px;
-      text-align: left;
-      border-bottom: 1px solid #ECE7D8;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      max-width: 240px;
-    }
-
-    .mini-table th {
-      background-color: #EAE4D3;
-      color: var(--charcoal);
-      font-weight: 700;
-      font-size: 11.5px;
-    }
-
-    .mini-table tr:last-child td {
-      border-bottom: none;
-    }
-
-    .status-panel {
-      background-color: var(--log-bg);
-      border-radius: 12px;
-      padding: 16px;
-      border: 1px solid var(--border);
-    }
-
-    .status-item {
-      margin-bottom: 12px;
-    }
-
-    .status-label {
-      font-size: 12px;
+    .video-placeholder {
       color: var(--muted);
-      margin-bottom: 2px;
+      font-size: 0.9rem;
+      text-align: center;
+      padding: 16px;
     }
 
-    .status-value {
-      font-size: 15px;
-      font-weight: 700;
-      color: var(--forest-green);
-    }
-
-    .log-box {
-      background-color: var(--log-bg);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 12px 14px;
-      height: 150px;
-      overflow-y: auto;
-      font-family: Consolas, Monaco, monospace;
-      font-size: 12.5px;
-      line-height: 1.55;
-      color: var(--charcoal);
-    }
-
-    .form-grid {
+    .form-row {
       display: grid;
-      grid-template-columns: 240px 1fr auto;
-      gap: 16px;
-      align-items: end;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 10px;
     }
 
-    @media (max-width: 760px) {
-      .form-grid {
+    @media (max-width: 640px) {
+      .form-row {
         grid-template-columns: 1fr;
       }
     }
 
-    .field-label {
+    label {
       display: block;
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--charcoal);
-      margin-bottom: 8px;
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-bottom: 4px;
     }
 
-    .hint-text {
+    input, select {
+      width: 100%;
+      padding: 9px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      font-size: 0.88rem;
+    }
+
+    .btn-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
       margin-top: 12px;
-      font-size: 13px;
+    }
+
+    button {
+      padding: 9px 14px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      font-size: 0.88rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.15s ease;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #052e16;
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-2);
+      color: #ffffff;
+    }
+
+    .btn-secondary {
+      background: var(--panel-2);
+      color: var(--text);
+      border-color: var(--border);
+    }
+
+    .btn-secondary:hover {
+      background: #203429;
+    }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .stat-item {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+    }
+
+    .stat-item .label {
+      font-size: 0.78rem;
       color: var(--muted);
     }
 
-    .hint-text code {
-      background-color: var(--log-bg);
-      padding: 2px 6px;
-      border-radius: 5px;
-      font-family: Consolas, monospace;
-      color: var(--charcoal);
+    .stat-item .value {
+      font-size: 1.35rem;
+      font-weight: 700;
+      margin-top: 2px;
     }
 
-    .footer-action {
+    .activity-list {
+      max-height: 220px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .activity-item {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 0.84rem;
       display: flex;
       justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 12px;
-      margin-top: 18px;
+      gap: 8px;
     }
 
-    .conn-status {
-      font-size: 13px;
+    .muted {
       color: var(--muted);
+      font-size: 0.82rem;
     }
 
-    footer {
-      text-align: center;
-      padding: 18px 20px 26px;
-      font-size: 12.5px;
+    .table-wrap {
+      overflow-x: auto;
+      margin-top: 8px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    th {
       color: var(--muted);
+      font-weight: 600;
+      background: var(--panel-2);
+    }
+
+    .msg-bar {
+      margin-top: 10px;
+      font-size: 0.83rem;
+      color: var(--muted);
+      min-height: 20px;
     }
   </style>
 </head>
 <body>
   <div class="container">
-    <div class="top-storage-note">
-      <span>Catatan: Seluruh data log pengunjung otomatis tersimpan ke Supabase &amp; Google Sheets (maks. 1 data/menit).</span>
-      <span>Tampilan ringkas: 3 menit pertama</span>
+    <header>
+      <div>
+        <h1>SmartPark Vision — Hutan Kota UNESA</h1>
+        <p id="backendInfo">Backend: belum terhubung</p>
+      </div>
+      <div class="status-pill">
+        <span id="statusDot" class="dot"></span>
+        <span id="statusText">Mengecek koneksi...</span>
+      </div>
+    </header>
+
+    <div class="grid-top">
+      <section class="card">
+        <h2>Live Camera Stream</h2>
+        <div class="video-box">
+          <img id="videoFeed" alt="Live Stream CCTV" />
+          <div id="videoPlaceholder" class="video-placeholder">
+            Stream belum aktif. Atur sumber kamera lalu klik <strong>Hubungkan stream</strong>.
+          </div>
+        </div>
+
+        <h2>Sumber video &amp; koneksi</h2>
+        <div class="form-row">
+          <div>
+            <label for="cameraSource">Alamat / IP / URL Kamera</label>
+            <input
+              id="cameraSource"
+              type="text"
+              placeholder="Contoh: http://192.168.1.10:8080/video atau 0"
+            />
+          </div>
+          <div>
+            <label for="locationZone">Zona / Lokasi Pemantauan</label>
+            <input
+              id="locationZone"
+              type="text"
+              placeholder="Contoh: Area Gazebo / Jogging Track"
+            />
+          </div>
+        </div>
+
+        <div class="btn-group">
+          <button id="btnConnectCamera" class="btn-primary" type="button">Hubungkan stream</button>
+          <button id="btnSaveLocation" class="btn-secondary" type="button">Simpan lokasi</button>
+          <button id="btnRefreshNow" class="btn-secondary" type="button">Refresh data</button>
+        </div>
+        <div id="feedbackMsg" class="msg-bar"></div>
+      </section>
+
+      <section class="card">
+        <h2>Ringkasan &amp; Aktivitas Terkini</h2>
+        <div class="stats-grid">
+          <div class="stat-item">
+            <div class="label">Total Terdeteksi</div>
+            <div id="totalCount" class="value">0</div>
+          </div>
+          <div class="stat-item">
+            <div class="label">Lokasi Aktif</div>
+            <div id="activeLocation" class="value" style="font-size: 1rem;">-</div>
+          </div>
+        </div>
+
+        <h2 style="margin-top: 6px;">Log aktivitas</h2>
+        <div id="activityLog" class="activity-list">
+          <div class="muted">Belum ada data aktivitas.</div>
+        </div>
+      </section>
     </div>
 
-    <!-- KARTU MONITORING & LOG -->
-    <section class="card" id="monitoringSection">
-      <div class="top-bar">
-        <div>
-          <div class="eyebrow">PEMANTAUAN REAL-TIME</div>
-          <h1>Deteksi Aktivitas Pengunjung</h1>
-        </div>
-        <div class="controls-row">
-          <select id="locationSelect" onchange="changeLocation()">
-            <option value="Taman Kebugaran">Taman Kebugaran</option>
-            <option value="Hutan Kota UNESA">Hutan Kota UNESA</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="monitor-grid">
-        <div class="video-col">
-          <div class="video-box">
-            <img id="videoFeed" src="" alt="Live Camera Stream" />
-          </div>
-
-          <!-- DASHBOARD KECIL 3 KOLOM — 3 MENIT PERTAMA -->
-          <div class="mini-dash" id="miniMinuteDashboard">
-            <div class="mini-dash-head">
-              <span class="mini-dash-title">Ringkasan Per Menit (3 Menit Pertama)</span>
-              <span class="sync-toast" id="syncToast">Seluruh data sudah masuk ke Supabase dan Sheets</span>
-            </div>
-            <table class="mini-table">
-              <thead>
-                <tr>
-                  <th>Pukul</th>
-                  <th>Pengunjung &amp; Aktivitas</th>
-                  <th>Akurasi &amp; Lokasi</th>
-                </tr>
-              </thead>
-              <tbody id="miniMinuteBody">
-                <tr>
-                  <td>--:--</td>
-                  <td>Menunggu data menit pertama...</td>
-                  <td>0% -</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div>
-          <div class="status-panel" style="margin-bottom: 14px;">
-            <div class="status-item">
-              <div class="status-label">Lokasi Aktif</div>
-              <div class="status-value" id="activeLocationText">Taman Kebugaran</div>
-            </div>
-            <div class="status-item">
-              <div class="status-label">Aktivitas Terdeteksi</div>
-              <div class="status-value" id="activityText">Menunggu aktivitas...</div>
-            </div>
-            <div class="status-item" style="margin-bottom: 0;">
-              <div class="status-label">Akurasi Deteksi</div>
-              <div class="status-value" id="scoreText">0%</div>
-            </div>
-          </div>
-          <div class="log-box" id="activityLog"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- KARTU PENGATURAN SUMBER VIDEO & KONEKSI -->
-    <section class="card" id="settingsSection">
-      <div class="eyebrow">PENGATURAN</div>
-      <h2>Sumber video &amp; koneksi</h2>
-      <div class="form-grid">
-        <div>
-          <label class="field-label" for="sourceTypeSelect">Jenis sumber</label>
-          <select id="sourceTypeSelect" style="width: 100%;" onchange="handleSourceTypeChange()">
-            <option value="ip">IP Camera / Kamera HP</option>
-            <option value="cctv">CCTV Asli (RTSP)</option>
-            <option value="webcam">Kamera Laptop (0)</option>
-          </select>
-        </div>
-        <div>
-          <label class="field-label" for="streamUrlInput">URL / alamat stream</label>
-          <input
-            type="text"
-            id="streamUrlInput"
-            style="width: 100%;"
-            placeholder="Masukkan IP:port atau URL stream (contoh: 192.168.110.216:4747)"
-            value=""
-          />
-        </div>
-        <div>
-          <button type="button" class="btn-primary" id="connectBtn" onclick="connectStream()">
-            Hubungkan stream
-          </button>
-        </div>
-      </div>
-      <p class="hint-text" id="sourceHintText">
-        Pastikan aplikasi kamera HP aktif di jaringan yang sama, lalu masukkan IP &amp; port atau URL stream tanpa mengubah kode Python.
-      </p>
-      <div class="footer-action">
-        <span class="conn-status" id="connStatusText">Status: Menunggu koneksi...</span>
-        <button type="button" class="btn-secondary" onclick="scrollToSettings()">
-          Kembali ke pengaturan
-        </button>
+    <section class="card">
+      <h2>Tabel ringkasan per menit</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Waktu (Menit)</th>
+              <th>Lokasi</th>
+              <th>Jumlah Orang</th>
+              <th>Aktivitas Dominan / Rincian</th>
+            </tr>
+          </thead>
+          <tbody id="summaryTableBody">
+            <tr>
+              <td colspan="4" class="muted">Menunggu data ringkasan dari backend...</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </section>
   </div>
 
-  <footer>
-    Sistem Monitoring Aktivitas Pengunjung YOLOv8 &amp; Google Sheets
-  </footer>
-
   <script>
-    // Ganti dengan URL HTTPS publik (misalnya tunnel dari laptop ke port 5000) saat di-host di Vercel.
-    // Kosongkan ("") jika index.html disajikan langsung oleh Flask di origin yang sama.
-    const BACKEND_URL = "";
+    // Ganti URL ini dengan URL HTTPS tunnel ke http://localhost:5000 (tanpa garis miring di akhir)
+    const BACKEND_URL = "https://ganti-dengan-url-tunnel-kamu.trycloudflare.com".replace(/\/+$/, "");
 
-    function apiUrl(path) {
-      const base = (BACKEND_URL || "").trim().replace(/\/+$/, "");
-      const cleanPath = path.startsWith("/") ? path : `/${path}`;
-      return base ? `${base}${cleanPath}` : cleanPath;
+    const statusDot = document.getElementById("statusDot");
+    const statusText = document.getElementById("statusText");
+    const backendInfo = document.getElementById("backendInfo");
+    const videoFeed = document.getElementById("videoFeed");
+    const videoPlaceholder = document.getElementById("videoPlaceholder");
+    const cameraSourceInput = document.getElementById("cameraSource");
+    const locationZoneInput = document.getElementById("locationZone");
+    const feedbackMsg = document.getElementById("feedbackMsg");
+    const totalCountEl = document.getElementById("totalCount");
+    const activeLocationEl = document.getElementById("activeLocation");
+    const activityLogEl = document.getElementById("activityLog");
+    const summaryTableBody = document.getElementById("summaryTableBody");
+
+    backendInfo.textContent = `Backend: ${BACKEND_URL}`;
+
+    const commonHeaders = {
+      "Content-Type": "application/json",
+      "ngrok-skip-browser-warning": "true"
+    };
+
+    function setFeedback(text, isError = false) {
+      feedbackMsg.textContent = text;
+      feedbackMsg.style.color = isError ? "#f87171" : "#9ab0a3";
     }
 
-    function fetchHeaders(extra = {}) {
-      const headers = { ...extra };
-      const base = (BACKEND_URL || "").trim().toLowerCase();
-      if (base.includes("ngrok")) {
-        headers["ngrok-skip-browser-warning"] = "true";
+    function setOnlineStatus(online, label) {
+      statusDot.className = "dot " + (online ? "online" : "offline");
+      statusText.textContent = label;
+    }
+
+    function startVideoStream() {
+      const streamUrl = `${BACKEND_URL}/video?t=${Date.now()}`;
+      videoFeed.onload = () => {
+        videoFeed.style.display = "block";
+        videoPlaceholder.style.display = "none";
+      };
+      videoFeed.onerror = () => {
+        videoFeed.style.display = "none";
+        videoPlaceholder.style.display = "block";
+        videoPlaceholder.innerHTML =
+          "Gagal memuat <code>/video</code>. Pastikan <code>app.py</code>, kamera, dan tunnel HTTPS aktif.";
+      };
+      videoFeed.src = streamUrl;
+    }
+
+    async function checkHealth() {
+      try {
+        const res = await fetch(`${BACKEND_URL}/health`, {
+          headers: { "ngrok-skip-browser-warning": "true" }
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        setOnlineStatus(true, "Backend Terhubung");
+        if (data.location && !locationZoneInput.value) {
+          locationZoneInput.value = data.location;
+        }
+        if (data.location) {
+          activeLocationEl.textContent = data.location;
+        }
+        if (data.camera_source && !cameraSourceInput.value) {
+          cameraSourceInput.value = data.camera_source;
+        }
+      } catch (err) {
+        setOnlineStatus(false, "Backend Terputus");
       }
-      return headers;
     }
 
-    let lastLoggedSignature = "";
-    let minuteRows = []; // Menyimpan maksimal 3 baris menit pertama
-    let lastRecordedMinute = "";
-    let toastTimer = null;
-    let isCameraActive = false;
+    function renderActivityAndSummary(data) {
+      const total = data.total_people ?? data.total ?? data.count ?? 0;
+      totalCountEl.textContent = total;
 
-    function nowClock() {
-      const d = new Date();
-      return d.toTimeString().slice(0, 8);
-    }
-
-    function currentMinuteHM() {
-      const d = new Date();
-      return d.toTimeString().slice(0, 5); // HH:MM
-    }
-
-    function appendLog(message) {
-      const logBox = document.getElementById("activityLog");
-      if (!logBox) return;
-      const line = document.createElement("div");
-      line.textContent = `[${nowClock()}] ${message}`;
-      logBox.prepend(line);
-    }
-
-    function triggerSyncedBanner() {
-      const toast = document.getElementById("syncToast");
-      if (!toast) return;
-      toast.textContent = "Seluruh data sudah masuk ke Supabase dan Sheets";
-      toast.classList.add("show");
-      if (toastTimer) {
-        clearTimeout(toastTimer);
+      if (data.location) {
+        activeLocationEl.textContent = data.location;
       }
-      toastTimer = setTimeout(() => {
-        toast.classList.remove("show");
-      }, 6000);
-    }
 
-    function formatVisitorSummary(people, act, sc) {
-      const validPeople = Array.isArray(people)
-        ? people.filter((p) => p && p.activity && p.activity !== "Posisi Tubuh Tidak Jelas")
+      const logs = Array.isArray(data.logs)
+        ? data.logs
+        : Array.isArray(data.activities)
+        ? data.activities
         : [];
-      if (validPeople.length > 0) {
-        const items = validPeople.map((p) => `${p.person || "Person"} (${p.activity})`);
-        return `${validPeople.length} org: ${items.join(", ")}`;
-      }
-      if (!act || act === "Tidak Ada Orang" || Number(sc || 0) === 0) {
-        return "0 org - Tidak ada orang";
-      }
-      return `1 org - ${act}`;
-    }
 
-    function renderMiniMinuteTable(customEmptyText = "Menunggu kamera aktif...") {
-      const tbody = document.getElementById("miniMinuteBody");
-      if (!tbody) return;
-      if (minuteRows.length === 0) {
-        tbody.innerHTML = `
+      if (logs.length === 0) {
+        activityLogEl.innerHTML = `<div class="muted">Belum ada log aktivitas terbaru.</div>`;
+      } else {
+        activityLogEl.innerHTML = logs
+          .slice(0, 25)
+          .map((item) => {
+            if (typeof item === "string") {
+              return `<div class="activity-item"><span>${item}</span></div>`;
+            }
+            const time = item.timestamp || item.time || item.waktu || "-";
+            const desc =
+              item.message ||
+              item.detail ||
+              `${item.activity || item.aktivitas || "Aktivitas"} (${item.count ?? item.jumlah ?? 1})`;
+            return `
+              <div class="activity-item">
+                <span>${desc}</span>
+                <span class="muted">${time}</span>
+              </div>
+            `;
+          })
+          .join("");
+      }
+
+      const rows = Array.isArray(data.per_minute)
+        ? data.per_minute
+        : Array.isArray(data.summary)
+        ? data.summary
+        : [];
+
+      if (rows.length === 0) {
+        summaryTableBody.innerHTML = `
           <tr>
-            <td>--:--</td>
-            <td>${customEmptyText}</td>
-            <td>0% -</td>
+            <td colspan="4" class="muted">Belum ada data ringkasan per menit.</td>
           </tr>
         `;
-        return;
-      }
-      tbody.innerHTML = minuteRows
-        .slice(0, 3)
-        .map(
-          (row) => `
-            <tr>
-              <td>${row.time}</td>
-              <td title="${row.visitor}">${row.visitor}</td>
-              <td title="${row.meta}">${row.meta}</td>
-            </tr>
-          `
-        )
-        .join("");
-    }
-
-    function updateMinuteDashboard(data) {
-      if (!isCameraActive) {
-        if (minuteRows.length === 0) {
-          renderMiniMinuteTable("Kamera belum aktif - hubungkan stream dulu");
-        }
-        return;
-      }
-
-      const act = data.activity || "Menunggu aktivitas...";
-      const sc = data.score ?? 0;
-      const loc = data.location || "Taman Kebugaran";
-      const people = data.people || [];
-
-      if (
-        act === "Menunggu aktivitas..." ||
-        act.startsWith("Menunggu") ||
-        act.startsWith("Kamera terputus") ||
-        act.startsWith("Koneksi terputus") ||
-        act.startsWith("Stream kamera macet")
-      ) {
-        return;
-      }
-
-      const hm = currentMinuteHM();
-      const visitorText = formatVisitorSummary(people, act, sc);
-      const metaText = `${sc}% - ${loc}`;
-
-      if (hm !== lastRecordedMinute) {
-        lastRecordedMinute = hm;
-        const newRow = { time: hm, visitor: visitorText, meta: metaText };
-        if (minuteRows.length < 3) {
-          minuteRows.push(newRow);
-        } else {
-          minuteRows.shift();
-          minuteRows.push(newRow);
-        }
-        renderMiniMinuteTable();
-        triggerSyncedBanner();
-      } else if (minuteRows.length > 0) {
-        const lastIdx = minuteRows.length - 1;
-        minuteRows[lastIdx].visitor = visitorText;
-        minuteRows[lastIdx].meta = metaText;
-        renderMiniMinuteTable();
-      }
-    }
-
-    function scrollToSettings() {
-      document.getElementById("settingsSection").scrollIntoView({ behavior: "smooth" });
-    }
-
-    function handleSourceTypeChange() {
-      const type = document.getElementById("sourceTypeSelect").value;
-      const input = document.getElementById("streamUrlInput");
-      const hint = document.getElementById("sourceHintText");
-
-      if (type === "webcam") {
-        input.value = "0";
-        input.disabled = true;
-        input.placeholder = "0";
-        if (hint) {
-          hint.textContent = "Menggunakan kamera internal laptop (indeks 0) tanpa perlu memasukkan URL stream.";
-        }
-      } else if (type === "cctv") {
-        input.disabled = false;
-        if (input.value === "0") {
-          input.value = "";
-        }
-        input.placeholder = "rtsp://admin:password@192.168.1.10:554/Streaming/Channels/101";
-        if (hint) {
-          hint.textContent = "Masukkan URL RTSP CCTV asli (contoh: rtsp://admin:password@192.168.1.10:554/Streaming/Channels/101) pada jaringan yang sama.";
-        }
       } else {
-        input.disabled = false;
-        if (input.value === "0") {
-          input.value = "";
-        }
-        input.placeholder = "Masukkan IP:port atau URL stream (contoh: 192.168.110.216:4747)";
-        if (hint) {
-          hint.textContent = "Pastikan aplikasi kamera HP aktif di jaringan yang sama, lalu masukkan IP & port atau URL stream tanpa mengubah kode Python.";
-        }
+        summaryTableBody.innerHTML = rows
+          .map((r) => {
+            const minute = r.minute || r.waktu || r.timestamp || "-";
+            const loc = r.location || r.lokasi || data.location || "-";
+            const count = r.people_count ?? r.count ?? r.jumlah ?? 0;
+            const detail =
+              r.breakdown ||
+              r.activities ||
+              r.aktivitas ||
+              (r.counts ? JSON.stringify(r.counts) : "-");
+            return `
+              <tr>
+                <td>${minute}</td>
+                <td>${loc}</td>
+                <td>${count}</td>
+                <td>${typeof detail === "string" ? detail : JSON.stringify(detail)}</td>
+              </tr>
+            `;
+          })
+          .join("");
       }
     }
 
-    function refreshVideoFeed() {
-      const img = document.getElementById("videoFeed");
-      if (!img) return;
-      img.src = apiUrl(`/video?t=${Date.now()}`);
-    }
-
-    async function loadCameraConfig() {
+    async function fetchActivity() {
       try {
-        const res = await fetch(apiUrl("/camera"), { headers: fetchHeaders() });
-        const data = await res.json();
-        if (data.status === "ok") {
-          document.getElementById("sourceTypeSelect").value = data.source_type || "ip";
-          document.getElementById("streamUrlInput").value = data.source || "";
-          handleSourceTypeChange();
-          isCameraActive = Boolean(data.connected);
-          document.getElementById("connStatusText").textContent = isCameraActive
-            ? `Status: Terhubung (${data.source})`
-            : `Status: Belum terhubung${data.source ? ` (${data.source})` : ""}`;
-          appendLog(
-            isCameraActive
-              ? `Kamera aktif: ${data.source}`
-              : "Kamera belum aktif. Hubungkan stream terlebih dahulu."
-          );
-          renderMiniMinuteTable(
-            isCameraActive
-              ? "Menunggu data menit pertama..."
-              : "Kamera belum aktif - hubungkan stream dulu"
-          );
-        }
-      } catch (e) {
-        appendLog("Gagal memuat konfigurasi kamera.");
-      }
-    }
-
-    async function connectStream() {
-      const sourceType = document.getElementById("sourceTypeSelect").value;
-      const sourceVal = document.getElementById("streamUrlInput").value.trim();
-      const btn = document.getElementById("connectBtn");
-      const statusEl = document.getElementById("connStatusText");
-
-      btn.disabled = true;
-      btn.textContent = "Menghubungkan...";
-      statusEl.textContent = "Status: Mencoba menghubungkan stream...";
-
-      try {
-        const res = await fetch(apiUrl("/camera"), {
-          method: "POST",
-          headers: fetchHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ source_type: sourceType, source: sourceVal }),
+        const res = await fetch(`${BACKEND_URL}/activity`, {
+          headers: { "ngrok-skip-browser-warning": "true" }
         });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        if (res.ok && data.status === "ok") {
-          if (data.source) {
-            document.getElementById("streamUrlInput").value = data.source;
-          }
-          isCameraActive = Boolean(data.connected);
-          statusEl.textContent = `Status: ${data.message} (${data.source || "-"})`;
-          appendLog(`${data.message} -> ${data.source || "-"}`);
-          if (isCameraActive && minuteRows.length === 0) {
-            renderMiniMinuteTable("Kamera aktif - menunggu data menit pertama...");
-          }
-          refreshVideoFeed();
-        } else {
-          isCameraActive = false;
-          const errMsg = data.message || "Error";
-          statusEl.textContent = `Status: Gagal (${errMsg})`;
-          appendLog(`Gagal menghubungkan stream: ${errMsg}`);
-        }
-      } catch (e) {
-        isCameraActive = false;
-        statusEl.textContent = "Status: Kesalahan jaringan ke server Flask.";
-        appendLog("Kesalahan saat mengirim pengaturan kamera.");
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "Hubungkan stream";
+        renderActivityAndSummary(data);
+        setOnlineStatus(true, "Backend Terhubung");
+      } catch (err) {
+        setOnlineStatus(false, "Backend Terputus");
       }
     }
 
-    async function changeLocation() {
-      const loc = document.getElementById("locationSelect").value;
+    async function connectCamera() {
+      const source = cameraSourceInput.value.trim();
+      if (!source) {
+        setFeedback("Masukkan alamat / IP / URL kamera terlebih dahulu.", true);
+        return;
+      }
+      setFeedback("Menghubungkan kamera ke backend...");
       try {
-        const res = await fetch(apiUrl("/location"), {
+        const res = await fetch(`${BACKEND_URL}/camera`, {
           method: "POST",
-          headers: fetchHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ location: loc }),
+          headers: commonHeaders,
+          body: JSON.stringify({ source, camera_source: source })
         });
-        const data = await res.json();
-        if (data.status === "ok") {
-          document.getElementById("activeLocationText").textContent = data.location;
-          appendLog(`Lokasi diubah ke ${data.location}.`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || data.message || `HTTP ${res.status}`);
         }
-      } catch (e) {
-        appendLog("Gagal mengganti lokasi.");
+        setFeedback(data.message || "Sumber kamera diperbarui. Memulai stream...");
+        startVideoStream();
+        await fetchActivity();
+      } catch (err) {
+        setFeedback(`Gagal menghubungkan kamera: ${err.message}`, true);
       }
     }
 
-    async function pollActivity() {
+    async function saveLocation() {
+      const location = locationZoneInput.value.trim();
+      if (!location) {
+        setFeedback("Masukkan nama lokasi / zona terlebih dahulu.", true);
+        return;
+      }
+      setFeedback("Menyimpan lokasi...");
       try {
-        const [healthRes, actRes] = await Promise.all([
-          fetch(apiUrl("/health"), { headers: fetchHeaders() }),
-          fetch(apiUrl("/activity"), { headers: fetchHeaders() }),
-        ]);
-        const healthData = await healthRes.json();
-        const data = await actRes.json();
-
-        isCameraActive = Boolean(healthData.camera_connected);
-        const act = isCameraActive
-          ? (data.activity || "Menunggu aktivitas...")
-          : "Kamera belum aktif";
-        const sc = isCameraActive ? (data.score ?? 0) : 0;
-        const loc = data.location || "Taman Kebugaran";
-
-        document.getElementById("activityText").textContent = act;
-        document.getElementById("scoreText").textContent = `${sc}%`;
-        document.getElementById("activeLocationText").textContent = loc;
-        document.getElementById("locationSelect").value = loc;
-
-        updateMinuteDashboard(data);
-
-        const sig = `${isCameraActive}|${loc}|${act}|${sc}`;
-        if (sig !== lastLoggedSignature && isCameraActive && act !== "Menunggu aktivitas...") {
-          lastLoggedSignature = sig;
-          appendLog(`${act} (${sc}%) - ${loc}`);
+        const res = await fetch(`${BACKEND_URL}/location`, {
+          method: "POST",
+          headers: commonHeaders,
+          body: JSON.stringify({ location })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || data.message || `HTTP ${res.status}`);
         }
-      } catch (e) {
-        // Abaikan error sesaat saat polling
+        activeLocationEl.textContent = location;
+        setFeedback(data.message || "Lokasi berhasil disimpan.");
+        await fetchActivity();
+      } catch (err) {
+        setFeedback(`Gagal menyimpan lokasi: ${err.message}`, true);
       }
     }
 
-    refreshVideoFeed();
-    loadCameraConfig();
-    setInterval(pollActivity, 1500);
+    document.getElementById("btnConnectCamera").addEventListener("click", connectCamera);
+    document.getElementById("btnSaveLocation").addEventListener("click", saveLocation);
+    document.getElementById("btnRefreshNow").addEventListener("click", async () => {
+      await checkHealth();
+      await fetchActivity();
+      setFeedback("Data diperbarui.");
+    });
+
+    (async function init() {
+      await checkHealth();
+      await fetchActivity();
+      startVideoStream();
+      setInterval(async () => {
+        await checkHealth();
+        await fetchActivity();
+      }, 3000);
+    })();
   </script>
 </body>
 </html>
-
