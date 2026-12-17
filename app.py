@@ -1,4 +1,4 @@
-from flask import Flask, render_template, Response, request
+from flask import Flask, render_template, Response, request, jsonify
 from ultralytics import YOLO
 import cv2
 import numpy as np
@@ -19,7 +19,7 @@ app = Flask(__name__)
 # KONFIGURASI SUMBER VIDEO (JARAK JAUH / MULTI-JARINGAN)
 # ==================================
 CONFIG_FILE = "camera_config.json"
-DEFAULT_CAMERA_SOURCE = os.environ.get("CAMERA_SOURCE") or None  # Bisa diisi URL default, misal "http://100.x.x.x:4747/video"
+DEFAULT_CAMERA_SOURCE = os.environ.get("CAMERA_SOURCE") or None
 FRAME_WIDTH = 640
 FRAME_HEIGHT = 360
 YOLO_IMGSZ = 256
@@ -27,21 +27,21 @@ JPEG_QUALITY = 58
 DEBUG_ACTIVITY = True
 
 # Pengaturan skip frame, jeda inferensi & hemat CPU/RAM untuk 2 model YOLOv8
-PROCESS_EVERY_N_FRAMES = 2        # Proses YOLOv8 tiap N frame yang masuk dari kamera
-OBJECT_EVERY_N_FRAMES = 5         # Proses object_model (yolov8n.pt) tiap N kali inferensi pose
-INFERENCE_MIN_INTERVAL = 0.20     # Jeda minimum antar inferensi YOLO (detik) -> maks ~5 FPS
-STREAM_YIELD_INTERVAL = 0.12      # Jeda pengiriman frame MJPEG ke browser
-READER_POLL_SLEEP = 0.02          # Jeda ringan reader kamera agar thread baca tidak spin 100% CPU
-GC_EVERY_N_INFERENCES = 100       # Bersihkan cache memori berkala tiap N inferensi
-TORCH_NUM_THREADS = 2             # Batasi thread CPU PyTorch agar CPU tidak penuh
+PROCESS_EVERY_N_FRAMES = 2
+OBJECT_EVERY_N_FRAMES = 5
+INFERENCE_MIN_INTERVAL = 0.20
+STREAM_YIELD_INTERVAL = 0.12
+READER_POLL_SLEEP = 0.02
+GC_EVERY_N_INFERENCES = 100
+TORCH_NUM_THREADS = 2
 
 # Pengaturan timeout & auto-reconnect stream kamera
 REMOTE_OPEN_TIMEOUT_MS = 8000
 REMOTE_READ_TIMEOUT_MS = 8000
-READ_FAIL_THRESHOLD = 5           # Jumlah gagal baca berturut-turut sebelum reconnect
-STREAM_STALE_TIMEOUT = 8.0        # Anggap terputus jika tidak ada frame baru selama N detik
-RECONNECT_BASE_DELAY = 1.0        # Jeda awal sebelum mencoba reconnect (detik)
-RECONNECT_MAX_DELAY = 5.0         # Jeda maksimal backoff reconnect (detik)
+READ_FAIL_THRESHOLD = 5
+STREAM_STALE_TIMEOUT = 8.0
+RECONNECT_BASE_DELAY = 1.0
+RECONNECT_MAX_DELAY = 5.0
 
 # ==================================
 # KONFIGURASI GOOGLE SPREADSHEET
@@ -50,10 +50,10 @@ SHEET_WEBHOOK_URL = (
     "https://script.google.com/macros/s/"
     "AKfycbxxKcp1lueL2Biif0n6qaVILsu8lPdEojvjIKVa8YQSCsGC8-9gpWGefjnSRX_OV3xe/exec"
 )
-SHEET_LOG_INTERVAL = 60.0         # Interval kirim log ke Spreadsheet: 60 detik (1 menit)
-EMPTY_LOG_COOLDOWN = 20.0         # Jeda minimal jika belum ada orang terdeteksi agar tidak spam
+SHEET_LOG_INTERVAL = 60.0
+EMPTY_LOG_COOLDOWN = 20.0
 
-# Ambang pergerakan (diperlonggar agar gerak kecil saat duduk tidak memicu Berjalan/Berdiri)
+# Ambang pergerakan
 STEP_MIN_THRESHOLD = 0.045
 WALK_MOVEMENT_THRESHOLD = 0.22
 SPORT_MOVEMENT_THRESHOLD = 0.32
@@ -65,7 +65,7 @@ SIT_KNEE_ANGLE_MAX = 155.0
 SMOOTHING_WINDOW = 10
 MIN_CONSISTENT_FRAMES = 7
 
-# Penyesuaian khusus Taman Kebugaran agar tidak terlalu sensitif
+# Penyesuaian khusus Taman Kebugaran
 FITNESS_STEP_MIN_THRESHOLD = 0.06
 FITNESS_WALK_THRESHOLD = 0.26
 FITNESS_SPORT_THRESHOLD = 0.38
@@ -73,6 +73,17 @@ FITNESS_SMOOTHING_WINDOW = 14
 FITNESS_MIN_CONSISTENT_FRAMES = 10
 
 ALLOWED_LOCATIONS = ["Taman Kebugaran", "Hutan Kota UNESA"]
+
+
+# ==================================
+# CORS UNTUK AKSES DARI VERCEL / FRONTEND EKSTERNAL
+# ==================================
+@app.after_request
+def add_cors_headers(response):
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type, ngrok-skip-browser-warning"
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    return response
 
 
 def load_saved_camera_source():
@@ -122,20 +133,14 @@ class LatestCameraReader:
         s = str(self.source).strip()
         if not s:
             return []
-
-        # Stream RTSP / RTSPS digunakan langsung tanpa rotasi port HTTP/DroidCam
         if s.lower().startswith(("rtsp://", "rtsps://")):
             return [s]
-
         candidates = [s]
-        # Jika hanya diberikan http://<ip> tanpa port, coba tambahkan :4747/video
         m_ip = re.match(r"^(http://)(\d{1,3}(?:\.\d{1,3}){3})(/?)$", s)
         if m_ip:
             proto, host, _ = m_ip.groups()
             candidates.append(f"{proto}{host}:4747/video")
             candidates.append(f"{proto}{host}:4747/mjpegfeed")
-
-        # Jika URL publik tunnel (https://domain.tld) tanpa path, coba /video dan /mjpegfeed
         m_domain = re.match(r"^(https?://[^/]+)(/?)$", s)
         if m_domain and not m_ip:
             base = m_domain.group(1)
@@ -143,8 +148,6 @@ class LatestCameraReader:
                 candidates.append(f"{base}/video")
             if not base.endswith("/mjpegfeed"):
                 candidates.append(f"{base}/mjpegfeed")
-
-        # Hilangkan duplikat dengan mempertahankan urutan
         seen = set()
         unique_candidates = []
         for item in candidates:
@@ -170,7 +173,6 @@ class LatestCameraReader:
         if self.source is None or not self.running:
             return False
         self._release_capture()
-
         if isinstance(self.source, int):
             cap = cv2.VideoCapture(self.source)
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
@@ -191,10 +193,8 @@ class LatestCameraReader:
         if not candidates:
             return False
 
-        # Prioritaskan kandidat terakhir yang pernah berhasil, lalu lanjutkan rotasi jika gagal
         start_idx = self.candidate_index % len(candidates)
         ordered = candidates[start_idx:] + candidates[:start_idx]
-
         for offset, cand in enumerate(ordered):
             if not self.running:
                 return False
@@ -205,14 +205,12 @@ class LatestCameraReader:
                 os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
                     "headers;ngrok-skip-browser-warning: true\r\nUser-Agent: Mozilla/5.0\r\n"
                 )
-
             if DEBUG_ACTIVITY:
                 print(f"[CAMERA TRY] Mencoba stream: {cand}")
             cap = cv2.VideoCapture(cand, cv2.CAP_FFMPEG)
             cap.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, REMOTE_OPEN_TIMEOUT_MS)
             cap.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, REMOTE_READ_TIMEOUT_MS)
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-
             if cap.isOpened():
                 if DEBUG_ACTIVITY:
                     print(f"[CAMERA OK] Terhubung ke: {cand}")
@@ -225,7 +223,6 @@ class LatestCameraReader:
                 cap.release()
             except Exception:
                 pass
-
         self.candidate_index = (self.candidate_index + 1) % len(candidates)
         return False
 
@@ -351,10 +348,40 @@ last_empty_log_time = 0.0
 last_logged_minute_key = ""
 sheet_log_lock = threading.Lock()
 
+# Riwayat log & ringkasan per menit untuk ditampilkan di frontend
+state_lock = threading.Lock()
+activity_logs = deque(maxlen=50)
+per_minute_summary = deque(maxlen=60)
+
 ANIMALS = [
     "bird", "cat", "dog", "horse", "sheep",
     "cow", "elephant", "bear", "zebra", "giraffe"
 ]
+
+
+def push_activity_log(message, timestamp_str=None):
+    ts = timestamp_str or datetime.now().strftime("%H:%M:%S")
+    with state_lock:
+        activity_logs.appendleft({
+            "timestamp": ts,
+            "message": message
+        })
+
+
+def upsert_minute_summary(tanggal_str, pukul_menit_str, location_name, total_orang, status_dominan, detail_gabungan):
+    minute_label = f"{tanggal_str} {pukul_menit_str}"
+    with state_lock:
+        for item in per_minute_summary:
+            if item["minute"] == minute_label and item["location"] == location_name:
+                item["people_count"] = total_orang
+                item["activities"] = f"{status_dominan} — {detail_gabungan}"
+                return
+        per_minute_summary.appendleft({
+            "minute": minute_label,
+            "location": location_name,
+            "people_count": total_orang,
+            "activities": f"{status_dominan} — {detail_gabungan}"
+        })
 
 
 # ==================================
@@ -378,7 +405,6 @@ def smooth_person_label(person_key, raw_activity, raw_score, location_name="Huta
     is_fitness = (location_name == "Taman Kebugaran")
     win_size = FITNESS_SMOOTHING_WINDOW if is_fitness else SMOOTHING_WINDOW
     min_req = FITNESS_MIN_CONSISTENT_FRAMES if is_fitness else MIN_CONSISTENT_FRAMES
-
     if person_key not in person_label_buffers:
         person_label_buffers[person_key] = deque(maxlen=win_size)
     elif person_label_buffers[person_key].maxlen != win_size:
@@ -386,20 +412,16 @@ def smooth_person_label(person_key, raw_activity, raw_score, location_name="Huta
             list(person_label_buffers[person_key])[-win_size:],
             maxlen=win_size
         )
-
     buf = person_label_buffers[person_key]
     buf.append((raw_activity, raw_score))
-
     counts = {}
     scores_by_act = {}
     for act, sc in buf:
         counts[act] = counts.get(act, 0) + 1
         scores_by_act.setdefault(act, []).append(sc)
-
     best_act, best_count = max(counts.items(), key=lambda item: item[1])
     best_score = int(np.mean(scores_by_act[best_act]))
     prev_act, prev_score = person_stable_states.get(person_key, (raw_activity, raw_score))
-
     if prev_act == "Duduk" and raw_activity == "Berdiri" and best_count < win_size:
         return prev_act, prev_score
     if prev_act == raw_activity:
@@ -431,7 +453,6 @@ def classify_activity(keypoints, scores, detected_objects, frame_shape, location
 
     h, w = frame_shape[:2]
     diag = np.sqrt(w ** 2 + h ** 2)
-
     hip_x = (left_hip[0] + right_hip[0]) / 2
     hip_y = (left_hip[1] + right_hip[1]) / 2
     shoulder_y = (left_shoulder[1] + right_shoulder[1]) / 2
@@ -517,7 +538,6 @@ def build_people_rows(tanggal_str, pukul_menit_str, people_summary, location_nam
             0,
             f"Tidak ada orang terdeteksi di kamera ({location_name})"
         ]]
-
     person_details = []
     activities = []
     for p in valid_people:
@@ -526,7 +546,6 @@ def build_people_rows(tanggal_str, pukul_menit_str, people_summary, location_nam
         mov = float(person_movements.get(p.get("person", ""), 0.0))
         activities.append(act)
         person_details.append(f"{p['person']} {act.lower()} (akurasi deteksi {sc}%, gerakan {mov:.3f}, {location_name})")
-
     status_dominan = max(set(activities), key=activities.count)
     detail_gabungan = " | ".join(person_details)
     return [[
@@ -542,22 +561,17 @@ def log_to_spreadsheet(activity_label, score_val, people_summary, location_name)
     global last_sheet_log_time, last_empty_log_time, last_logged_minute_key
     if not SHEET_WEBHOOK_URL:
         return
-
     with sheet_log_lock:
         now_ts = time.time()
         now_dt = datetime.now()
         tanggal_str = now_dt.strftime("%Y-%m-%d")
         pukul_menit_str = now_dt.strftime("%H:%M")
         minute_key = f"{tanggal_str}_{pukul_menit_str}"
-
         if minute_key == last_logged_minute_key:
             return
-
         rows = build_people_rows(tanggal_str, pukul_menit_str, people_summary, location_name)
         row = rows[0]
         total_terdeteksi = int(row[3])
-
-        # Jika 0 orang, jangan kunci minute_key agar deteksi orang berikutnya di menit sama tetap terkirim
         if total_terdeteksi == 0:
             if last_empty_log_time > 0 and (now_ts - last_empty_log_time) < EMPTY_LOG_COOLDOWN:
                 return
@@ -567,6 +581,9 @@ def log_to_spreadsheet(activity_label, score_val, people_summary, location_name)
                 return
             last_logged_minute_key = minute_key
             last_sheet_log_time = now_ts
+
+        upsert_minute_summary(tanggal_str, pukul_menit_str, location_name, total_terdeteksi, row[2], row[4])
+        push_activity_log(f"[{location_name}] {row[2]} ({total_terdeteksi} orang) — {row[4]}", now_dt.strftime("%H:%M:%S"))
 
         payload = {
             "tanggal": row[0],
@@ -609,7 +626,6 @@ encoded_frame_id = 0
 
 
 def make_status_frame(message):
-    """Membuat frame JPEG status saat kamera belum aktif atau sedang reconnect."""
     canvas = np.full((FRAME_HEIGHT, FRAME_WIDTH, 3), (24, 26, 22), dtype=np.uint8)
     font = cv2.FONT_HERSHEY_SIMPLEX
     scale = 0.62
@@ -624,8 +640,8 @@ def make_status_frame(message):
     return (
         b"--frame\r\n"
         b"Content-Type: image/jpeg\r\n\r\n"
-        + buf.tobytes() +
-        b"\r\n"
+        + buf.tobytes()
+        + b"\r\n"
     )
 
 
@@ -638,7 +654,6 @@ def reset_stream_cache():
 
 
 def process_frame_if_due(frame, raw_id):
-    """Jalankan pose_model & object_model dengan skip frame, jeda waktu, dan cache bersama."""
     global current_activity, current_score, current_people, current_location
     global frame_count, inference_count, last_inference_time, last_processed_raw_id
     global last_encoded_frame, encoded_frame_id, last_detected_objects
@@ -646,11 +661,8 @@ def process_frame_if_due(frame, raw_id):
     with process_lock:
         if raw_id == last_processed_raw_id and last_encoded_frame is not None:
             return last_encoded_frame, encoded_frame_id
-
         frame_count += 1
         now_mono = time.monotonic()
-
-        # Skip frame & beri jeda antar inferensi agar CPU/RAM tidak penuh
         should_skip_frame = (frame_count % PROCESS_EVERY_N_FRAMES != 0)
         too_soon = (now_mono - last_inference_time) < INFERENCE_MIN_INTERVAL
         if last_encoded_frame is not None and (should_skip_frame or too_soon):
@@ -698,7 +710,6 @@ def process_frame_if_due(frame, raw_id):
             frame = result.plot(boxes=False, labels=False, conf=False)
             if result.keypoints is None or len(result.keypoints.data) == 0:
                 continue
-
             num_people = result.keypoints.data.shape[0]
             boxes_xyxy = (
                 result.boxes.xyxy.cpu().numpy()
@@ -708,13 +719,11 @@ def process_frame_if_due(frame, raw_id):
             indices = list(range(num_people))
             if boxes_xyxy is not None and len(boxes_xyxy) == num_people:
                 indices.sort(key=lambda i: float(boxes_xyxy[i][0]))
-
             for person_num, idx in enumerate(indices, start=1):
                 person_label = f"Person {person_num}"
                 active_keys.add(person_label)
                 if boxes_xyxy is not None and idx < len(boxes_xyxy):
                     person_boxes.append((person_label, boxes_xyxy[idx]))
-
                 keypoints = result.keypoints.data[idx].cpu().numpy()
                 if keypoints.shape[0] < 17:
                     person_movements[person_label] = 0.0
@@ -724,7 +733,6 @@ def process_frame_if_due(frame, raw_id):
                         "score": 0
                     })
                     continue
-
                 points = keypoints[:, :2]
                 scores = keypoints[:, 2]
                 core_points = [5, 6, 11, 12]
@@ -741,7 +749,6 @@ def process_frame_if_due(frame, raw_id):
                         "score": 0
                     })
                     continue
-
                 raw_act, raw_conf = classify_activity(
                     points,
                     scores,
@@ -758,7 +765,6 @@ def process_frame_if_due(frame, raw_id):
                 })
 
         del pose_results
-
         for stale_key in list(person_histories.keys()):
             if stale_key not in active_keys:
                 del person_histories[stale_key]
@@ -828,8 +834,8 @@ def process_frame_if_due(frame, raw_id):
             last_encoded_frame = (
                 b"--frame\r\n"
                 b"Content-Type: image/jpeg\r\n\r\n"
-                + buffer.tobytes() +
-                b"\r\n"
+                + buffer.tobytes()
+                + b"\r\n"
             )
             encoded_frame_id += 1
         return last_encoded_frame, encoded_frame_id
@@ -883,50 +889,37 @@ def generate_frames():
 def normalize_camera_source(source_type, raw_source):
     src_type = (source_type or "").strip().lower()
     raw_str = str(raw_source or "").strip()
-
     if src_type in ["webcam", "kamera laptop", "kamera internal", "0", "1"]:
         try:
             return int(raw_str) if raw_str.isdigit() else 0
         except Exception:
             return 0
-
     if not raw_str:
         return None
-
     if raw_str.isdigit():
         return int(raw_str)
-
-    # Jika tipe CCTV RTSP dipilih tapi user belum menulis awalan scheme, gunakan rtsp://
     if src_type in ["cctv", "cctv asli", "cctv rtsp", "rtsp"] and not raw_str.startswith(
         ("rtsp://", "rtsps://", "http://", "https://")
     ):
         raw_str = "rtsp://" + raw_str
-
-    # Deteksi domain publik tunnel (ngrok, pinggy, cloudflare, localtunnel) -> gunakan https://
     if not raw_str.startswith(("http://", "https://", "rtsp://", "rtsps://")):
         is_public_tunnel = any(
             dom in raw_str.lower()
             for dom in [".ngrok", ".pinggy", ".trycloudflare.com", ".loca.lt", ".serveo.net"]
         )
         raw_str = ("https://" if is_public_tunnel else "http://") + raw_str
-
-    # URL RTSP / RTSPS dibiarkan utuh tanpa ditambah :4747/video
     if raw_str.startswith(("rtsp://", "rtsps://")):
         return raw_str
-
     if raw_str.startswith(("http://", "https://")):
         without_scheme = raw_str.split("://", 1)[1]
         if "/" not in without_scheme:
-            # Jika IP tanpa port (misal 192.168.100.85 atau IP Tailscale 100.x.x.x), tambah :4747/video
             if re.match(r"^\d{1,3}(?:\.\d{1,3}){3}$", without_scheme):
                 if src_type not in ["cctv", "cctv asli", "cctv rtsp"]:
                     raw_str = f"{raw_str}:4747/video"
             elif without_scheme.endswith(":4747"):
                 raw_str = f"{raw_str}/video"
             elif raw_str.startswith("https://"):
-                # Domain tunnel publik tidak memakai :4747, langsung arahkan ke /video
                 raw_str = f"{raw_str.rstrip('/')}/video"
-
     return raw_str
 
 
@@ -948,37 +941,54 @@ def video():
 
 @app.route("/activity")
 def activity():
-    return {
+    valid_people = [
+        p for p in (current_people or [])
+        if str(p.get("activity", "")).strip() and str(p.get("activity", "")).strip() != "Posisi Tubuh Tidak Jelas"
+    ]
+    with state_lock:
+        logs_snapshot = list(activity_logs)
+        summary_snapshot = list(per_minute_summary)
+    return jsonify({
         "activity": current_activity,
         "score": current_score,
         "people": current_people,
-        "location": current_location
-    }
+        "total_people": len(valid_people),
+        "location": current_location,
+        "logs": logs_snapshot,
+        "per_minute": summary_snapshot
+    })
 
 
-@app.route("/location", methods=["POST"])
+@app.route("/location", methods=["POST", "OPTIONS"])
 def set_location():
     global current_location
+    if request.method == "OPTIONS":
+        return ("", 204)
     data = request.get_json(silent=True) or {}
-    loc = data.get("location", "")
+    loc = str(data.get("location", "")).strip()
     if loc in ALLOWED_LOCATIONS:
         current_location = loc
-        return {"status": "ok", "location": current_location}
-    return {"status": "error", "message": "Lokasi tidak valid"}, 400
+        push_activity_log(f"Lokasi pemantauan diubah menjadi: {current_location}")
+        return jsonify({"status": "ok", "location": current_location})
+    return jsonify({"status": "error", "message": "Lokasi tidak valid"}), 400
 
 
 @app.route("/health")
 def health():
-    return {
+    return jsonify({
         "status": "ok",
         "models_loaded": True,
-        "camera_connected": bool(camera and camera.is_connected())
-    }
+        "camera_connected": bool(camera and camera.is_connected()),
+        "location": current_location,
+        "camera_source": "" if CAMERA_SOURCE is None else str(CAMERA_SOURCE)
+    })
 
 
-@app.route("/camera", methods=["GET", "POST"])
+@app.route("/camera", methods=["GET", "POST", "OPTIONS"])
 def camera_config():
     global camera, CAMERA_SOURCE
+    if request.method == "OPTIONS":
+        return ("", 204)
     if request.method == "GET":
         is_cam_int = isinstance(CAMERA_SOURCE, int)
         src_str = "" if CAMERA_SOURCE is None else str(CAMERA_SOURCE)
@@ -988,18 +998,17 @@ def camera_config():
             detected_type = "cctv"
         else:
             detected_type = "ip"
-        return {
+        return jsonify({
             "status": "ok",
             "source_type": detected_type,
             "source": src_str,
             "connected": bool(camera and camera.is_connected())
-        }
+        })
 
     data = request.get_json(silent=True) or {}
     source_type = data.get("source_type", "ip")
     raw_url = data.get("source", "")
     new_source = normalize_camera_source(source_type, raw_url)
-
     try:
         if camera is not None:
             camera.release()
@@ -1007,25 +1016,23 @@ def camera_config():
         reset_stream_cache()
         CAMERA_SOURCE = new_source
         save_camera_source(CAMERA_SOURCE)
-
         if CAMERA_SOURCE is not None:
             new_cam = LatestCameraReader(CAMERA_SOURCE)
             new_cam.start()
             camera = new_cam
-            # Tunggu singkat agar kamera cepat langsung terbaca, tanpa memblokir lama jika remote lambat
             wait_deadline = time.monotonic() + 1.5
             while time.monotonic() < wait_deadline and not new_cam.is_connected():
                 time.sleep(0.1)
-
         connected = bool(camera and camera.is_connected())
-        return {
+        push_activity_log(f"Sumber kamera diperbarui: {CAMERA_SOURCE or 'Kosong'}")
+        return jsonify({
             "status": "ok",
             "source": "" if CAMERA_SOURCE is None else str(CAMERA_SOURCE),
             "connected": connected,
             "message": "Kamera terhubung!" if connected else "Sumber disimpan, menunggu koneksi kamera..."
-        }
+        })
     except Exception as exc:
-        return {"status": "error", "message": str(exc)}, 500
+        return jsonify({"status": "error", "message": str(exc)}), 500
 
 
 # ==================================
@@ -1034,7 +1041,6 @@ def camera_config():
 if CAMERA_SOURCE is not None:
     camera = LatestCameraReader(CAMERA_SOURCE)
     camera.start()
-
 
 # ==================================
 # JALANKAN SERVER
