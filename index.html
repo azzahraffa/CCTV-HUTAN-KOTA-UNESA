@@ -795,8 +795,4 @@
   </script>
 </body>
 </html>
-```[cite: 6, 15, 22, 24, 25]
 
-### Langkah Singkat Memakainya di Vercel + Laptop
-* **Di `index.html` (untuk Vercel)**: isi `const BACKEND_URL = "https://url-tunnel-kamu"` (contoh: URL HTTPS dari *tunnel* yang mengarah ke *port* `5000` di laptop)[cite: 25, 62]. Jika di-hosting di domain/port yang sama dengan Flask, biarkan `""`[cite: 59, 62].
-* **Di `app.py` (di laptop)**: pastikan CORS diizinkan untuk domain Vercel (`[https://...vercel.app](https://...vercel.app)`) agar panggilan `fetch` dari browser tidak terblokir, dan biarkan `app.py` berjalan selama demo atau pengujian[cite: 22, 24, 25, 59, 60].
