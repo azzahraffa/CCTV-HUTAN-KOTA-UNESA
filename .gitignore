@@ -1,8 +1,9 @@
-﻿env/
+env/
 venv/
 .venv/
 __pycache__/
 *.py[cod]
+*$py.class
 .env
 .env.*
 !.env.example
@@ -10,12 +11,12 @@ __pycache__/
 *.sqlite
 *.sqlite3
 .vercel/
+vercel/
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
 *.log
 tmp/
-
 backup_*/
 *.zip
